@@ -174,32 +174,26 @@ private struct ComparisonView: View {
             .padding(.horizontal, 19)
             .frame(height: 41)
             Divider()
-            HStack(spacing: 0) {
-                columnHeader("英文原文")
-                Divider()
-                columnHeader("中文译文").foregroundStyle(Color.accentColor)
-            }
-            .font(.system(size: 12, weight: .semibold))
-            .frame(height: 34)
-            .background(.quaternary.opacity(0.35))
-            Divider()
-            GeometryReader { geometry in
-                let width = max(0, (geometry.size.width - 1) / 2)
+            ScrollViewReader { scroll in
                 ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(document.rows) { row in
-                            HStack(alignment: .top, spacing: 0) {
-                                cell(row.segment.text, width: width)
-                                Rectangle().fill(.separator).frame(width: 1)
-                                    .accessibilityHidden(true)
-                                cell(row.translation ?? "", width: width)
+                    LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        Color.clear.frame(height: 0).id("documentTop").accessibilityHidden(true)
+                        Section {
+                            ForEach(document.rows) { row in
+                                HStack(alignment: .top, spacing: 0) {
+                                    cell(row.segment.text)
+                                    cell(row.translation ?? "")
+                                }
+                                .overlay { columnDivider }
+                                Divider()
                             }
-                            .fixedSize(horizontal: false, vertical: true)
-                            Divider()
+                        } header: {
+                            headers
                         }
                     }
                 }
                 .id(document.documentID)
+                .onChange(of: document.documentID) { _ in scroll.scrollTo("documentTop", anchor: .top) }
                 .background(Color(nsColor: .textBackgroundColor))
             }
             statusBar
@@ -207,13 +201,28 @@ private struct ComparisonView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func columnHeader(_ name: String) -> some View {
-        Text(name)
-            .padding(.horizontal, 20)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private var headers: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text("英文原文").padding(.horizontal, 20).frame(maxWidth: .infinity, alignment: .leading)
+                Text("中文译文").foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 20).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .frame(height: 34)
+            .overlay { columnDivider }
+            Divider()
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private func cell(_ text: String, width: CGFloat) -> some View {
+    private var columnDivider: some View {
+        Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private func cell(_ text: String) -> some View {
         Text(verbatim: text)
             .font(.system(size: 14))
             .lineSpacing(5)
@@ -221,7 +230,7 @@ private struct ComparisonView: View {
             .textSelection(.enabled)
             .padding(.horizontal, 20)
             .padding(.vertical, 15)
-            .frame(width: width, alignment: .topLeading)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
     }
 
     private var canCopy: Bool {

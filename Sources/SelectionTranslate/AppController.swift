@@ -13,6 +13,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let login = SMAppService.mainApp
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private var permissionTimer: Timer?
+    private var clipboardRequest: Task<Void, Never>?
     private var monitoring = false
     private var permissionItem: NSMenuItem!
     private var loginItem: NSMenuItem!
@@ -141,27 +142,28 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func translate(_ candidate: SelectionMonitor.Candidate) {
         monitor.cancelOffer()
+        clipboardRequest?.cancel()
+        clipboardRequest = nil
         let model = settings.model
-        let kimiMainland = settings.kimiMainland
         switch candidate {
-        case .text(let text): present(text, model: model, kimiMainland: kimiMainland)
-        case .copy(let pid):
-            Task { [weak self] in
+        case .text(let text): present(text, model: model)
+        case .copy(let source):
+            clipboardRequest = Task { [weak self] in
                 guard let self else { return }
                 do {
-                    let text = try await self.clipboard.capture(from: pid)
-                    self.present(text, model: model, kimiMainland: kimiMainland)
+                    let text = try await self.clipboard.capture(from: source)
+                    if !Task.isCancelled { self.present(text, model: model) }
                 } catch {
-                    self.showMessage(error.localizedDescription)
+                    if !Task.isCancelled { self.showMessage(error.localizedDescription) }
                 }
             }
         }
     }
 
-    private func present(_ text: String, model: ModelChoice, kimiMainland: Bool) {
+    private func present(_ text: String, model: ModelChoice) {
         window.present(text, model: model) { [settings] in
             guard let key = try settings.key(for: model) else { throw MissingKey(model: model) }
-            return model.provider(apiKey: key, kimiMainland: kimiMainland)
+            return model.provider(apiKey: key, kimiMainland: settings.kimiMainland)
         }
     }
 

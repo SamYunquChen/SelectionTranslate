@@ -1,4 +1,5 @@
 import Foundation
+import SystemConfiguration
 
 enum LocalCLIError: LocalizedError {
     case executableMissing(String)
@@ -55,7 +56,8 @@ struct LocalCLI {
         } else {
             process.arguments = arguments
         }
-        process.environment = environment
+        let systemProxies = SCDynamicStoreCopyProxies(nil) as? [String: Any] ?? [:]
+        process.environment = environment.merging(Self.proxyEnvironment(from: systemProxies)) { _, proxy in proxy }
         process.currentDirectoryURL = directory
         process.standardInput = input == nil ? FileHandle.nullDevice : stdin
         process.standardOutput = output
@@ -104,5 +106,24 @@ struct LocalCLI {
         } onCancel: {
             if process.isRunning { process.terminate() }
         }
+    }
+
+    static func proxyEnvironment(from settings: [String: Any]) -> [String: String] {
+        func proxy(enabled: CFString, host: CFString, port: CFString) -> String? {
+            guard settings[enabled as String] as? Int == 1,
+                  let address = settings[host as String] as? String, !address.isEmpty,
+                  let number = settings[port as String] as? Int, (1...65535).contains(number) else { return nil }
+            var endpoint = URLComponents()
+            // macOS labels the proxy by the destination protocol. The proxy itself speaks HTTP CONNECT.
+            endpoint.scheme = "http"
+            endpoint.host = address
+            endpoint.port = number
+            return endpoint.url?.absoluteString
+        }
+
+        let http = proxy(enabled: kSCPropNetProxiesHTTPEnable, host: kSCPropNetProxiesHTTPProxy, port: kSCPropNetProxiesHTTPPort)
+        let https = proxy(enabled: kSCPropNetProxiesHTTPSEnable, host: kSCPropNetProxiesHTTPSProxy, port: kSCPropNetProxiesHTTPSPort)
+        guard let httpRoute = http ?? https, let httpsRoute = https ?? http else { return [:] }
+        return ["HTTP_PROXY": httpRoute, "http_proxy": httpRoute, "HTTPS_PROXY": httpsRoute, "https_proxy": httpsRoute]
     }
 }

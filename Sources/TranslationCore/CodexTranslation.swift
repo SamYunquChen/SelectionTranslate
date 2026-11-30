@@ -44,6 +44,7 @@ struct CodexTranslation {
                 ])
                 guard let thread = try await rpc.response(4)["thread"] as? [String: Any],
                       let threadID = thread["id"] as? String else { throw Failure.invalidResponse }
+                guard thread["ephemeral"] as? Bool == true else { throw Failure.persistentSession }
 
                 try rpc.send("turn/start", id: 5, params: [
                     "threadId": threadID, "effort": effort.rawValue, "outputSchema": TranslationOutput.schema,
@@ -82,6 +83,7 @@ struct CodexTranslation {
                             rows.append(row)
                             await onSegment(row)
                         }
+                        // Closing this invocation's stdio also shuts down the server that owns the in-memory session.
                         return
                     default:
                         break
@@ -118,11 +120,13 @@ struct CodexTranslation {
     private enum Failure: LocalizedError {
         case invalidResponse
         case customEndpoint
+        case persistentSession
 
         var errorDescription: String? {
             switch self {
             case .invalidResponse: "Codex CLI 没有返回完整译文。请确认官方 CLI 已更新，并检查连接后重试。"
             case .customEndpoint: "Codex CLI 配置了自定义服务地址。请恢复官方地址后重试订阅翻译。"
+            case .persistentSession: "Codex CLI 未创建临时会话。请更新官方 CLI 后重试。"
             }
         }
     }

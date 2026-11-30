@@ -24,6 +24,7 @@ macOS 菜单栏英译中工具。选中英文后点击浮出的「翻译」，�
 - GPT 通过本机官方 Codex App Server 的标准输入输出接口流式翻译，一次请求可处理多段。提供 GPT-6.2 Sol、GPT-6.2 Astra 和 GPT-6 Luna。用 `codex login` 登录 ChatGPT 个人订阅。 [Codex 登录说明](https://developers.openai.com/codex/auth/)
 - Claude 调用官方 `claude -p`，提供 Claude Sonnet 5.5、Opus 5.5 和 Haiku 5.5。用 `claude auth login` 登录 Claude 个人订阅。Claude Code 流式返回结果。可用模型和额度以账号为准。 [Claude 订阅与程序化调用说明](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
 - GPT 和 Claude 的 CLI 每次启动时读取 macOS 当前启用的 HTTP/HTTPS 系统代理。切换代理后，下次请求会读取新设置。
+- GPT 和 Claude 的每次翻译请求使用独立临时会话。Codex 确认会话只在内存中后才发送原文，进程退出时释放会话。Claude Code 使用 `--no-session-persistence`。查询完成后，本机 CLI 历史里没有可恢复的翻译会话。
 - 菜单栏的「推理程度」按模型记住选择，灰色表示该模型无法使用此档。Kimi 的可调模型默认选「低」，K2.7 Code Highspeed 由服务端固定开启。Coding Plan 的 K3 和 K3 256K 在关闭推理时会切换到 K2.8 Preview，因此这两个模型的「关闭」显示为灰色。
 - 同一 Coding Plan 接口的六个模型共用一把密钥。两个开放平台端点各自保存密钥。升级时，原先保存的 Kimi 密钥继续用于原先选中的接口。
 - 密钥保存在 macOS 钥匙串，窗口大小和模型偏好保存在系统偏好设置。订阅模式直接启动用户安装的官方 CLI，由 CLI 管理登录。应用在点击翻译或使用快捷键后才把待译文字交给当前模型。翻译器不保存翻译历史。

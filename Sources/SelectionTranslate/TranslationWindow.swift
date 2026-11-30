@@ -14,6 +14,7 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
     override init() {
         super.init()
         panel.title = "划词翻译"
+        panel.titlebarSeparatorStyle = .none
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
@@ -22,7 +23,6 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         panel.delegate = self
         let host = NSHostingController(rootView: ComparisonView(
             document: document,
-            onCopy: { [weak self] in self?.copyTranslation() },
             onCancel: { [weak self] in self?.cancel() },
             onRetry: { [weak self] in self?.translatePending() }
         ))
@@ -30,12 +30,10 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         panel.contentViewController = host
     }
 
-    func present(_ text: String, model: ModelChoice, provider: @escaping () throws -> any TranslationProvider) {
+    func present(_ text: String, provider: @escaping () throws -> any TranslationProvider) {
         work?.cancel()
         providerFactory = provider
-        document.model = model.title
         document.rows = []
-        document.copied = false
         document.documentID = UUID()
 
         do {
@@ -122,13 +120,6 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         work?.cancel()
         document.phase = .cancelled
     }
-
-    private func copyTranslation() {
-        let text = document.rows.compactMap(\.translation).joined(separator: "\n\n")
-        guard !text.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        document.copied = NSPasteboard.general.setString(text, forType: .string)
-    }
 }
 
 @MainActor
@@ -148,32 +139,16 @@ private final class TranslationDocument: ObservableObject {
 
     @Published var rows: [Row] = []
     @Published var phase: Phase = .finished
-    @Published var model = ""
     @Published var documentID = UUID()
-    @Published var copied = false
 }
 
 private struct ComparisonView: View {
     @ObservedObject var document: TranslationDocument
-    let onCopy: () -> Void
     let onCancel: () -> Void
     let onRetry: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(document.model)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button(action: onCopy) {
-                    Label(document.copied ? "已复制" : "复制译文", systemImage: document.copied ? "checkmark" : "doc.on.doc")
-                }
-                .disabled(!canCopy)
-            }
-            .padding(.horizontal, 19)
-            .frame(height: 41)
-            Divider()
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
@@ -184,8 +159,6 @@ private struct ComparisonView: View {
                                     cell(row.segment.text)
                                     cell(row.translation ?? "")
                                 }
-                                .overlay { columnDivider }
-                                Divider()
                             }
                         } header: {
                             headers
@@ -202,40 +175,30 @@ private struct ComparisonView: View {
     }
 
     private var headers: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                Text("英文原文").padding(.horizontal, 20).frame(maxWidth: .infinity, alignment: .leading)
-                Text("中文译文").foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 20).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .font(.system(size: 12, weight: .semibold))
-            .frame(height: 34)
-            .overlay { columnDivider }
-            Divider()
+        HStack(spacing: 0) {
+            columnHeader("英文原文").foregroundStyle(.secondary)
+            columnHeader("中文译文").foregroundStyle(Color.accentColor)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .font(.system(size: 12, weight: .semibold))
+        .frame(height: 27)
+        .background(Color(nsColor: .textBackgroundColor))
     }
 
-    private var columnDivider: some View {
-        Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+    private func columnHeader(_ title: String) -> some View {
+        Text(title)
+            .padding(.horizontal, 14)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
     }
 
     private func cell(_ text: String) -> some View {
         Text(verbatim: text)
             .font(.system(size: 14))
-            .lineSpacing(5)
+            .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 15)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 5)
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
-    }
-
-    private var canCopy: Bool {
-        if case .finished = document.phase { return !document.rows.isEmpty }
-        return false
     }
 
     @ViewBuilder private var statusBar: some View {
@@ -254,17 +217,14 @@ private struct ComparisonView: View {
 
     private func footer(_ message: String, spinning: Bool = false,
                         actionTitle: String?, action: @escaping () -> Void) -> some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack(spacing: 9) {
-                if spinning { ProgressView().controlSize(.small) }
-                Text(message).foregroundStyle(.secondary)
-                Spacer()
-                if let actionTitle { Button(actionTitle, action: action) }
-            }
-            .font(.system(size: 12))
-            .padding(.horizontal, 19)
-            .padding(.vertical, 9)
+        HStack(spacing: 9) {
+            if spinning { ProgressView().controlSize(.small) }
+            Text(message).foregroundStyle(.secondary)
+            Spacer()
+            if let actionTitle { Button(actionTitle, action: action) }
         }
+        .font(.system(size: 12))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
     }
 }

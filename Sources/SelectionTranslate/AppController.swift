@@ -161,7 +161,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func present(_ text: String, model: ModelChoice) {
-        window.present(text, model: model) { [settings] in
+        window.present(text) { [settings] in
             guard let key = try settings.key(for: model) else { throw MissingKey(model: model) }
             return model.provider(apiKey: key, kimiMainland: settings.kimiMainland)
         }

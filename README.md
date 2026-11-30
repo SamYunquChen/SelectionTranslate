@@ -5,8 +5,8 @@ macOS 菜单栏英译中工具。选中英文后点击浮出的「翻译」，�
 ## 安装和使用
 
 1. 在 macOS 13 或更新版本上安装 Command Line Tools 或 Xcode。在项目目录执行 `./Scripts/build-app.sh`，把 `build/SelectionTranslate.zip` 里的 `SelectionTranslate.app` 解压到「应用程序」文件夹并打开。构建产物默认使用本地临时签名。
-2. 从菜单栏里选择模型，再点「设置当前模型的 API 密钥…」。DeepSeek 密钥来自 [DeepSeek 开放平台](https://platform.deepseek.com/)。Kimi 密钥可来自[中国大陆开放平台](https://platform.kimi.com/)或[国际开放平台](https://platform.kimi.ai/)，地区须与密钥一致，默认使用中国大陆 API。
-3. 从菜单栏选择「开启辅助功能权限…」，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 SelectionTranslate。回到原应用拖选或双击选中英文，再点「翻译」。键盘用 Shift 加方向键扩展选区时也会尝试显示按钮。
+2. 从菜单栏里选择模型，再点「设置当前模型的 API 密钥…」。DeepSeek 密钥来自 [DeepSeek 开放平台](https://platform.deepseek.com/)。Kimi 密钥可来自[中国大陆开放平台](https://platform.kimi.com/)或[国际开放平台](https://platform.kimi.ai/)，地区须与密钥一致，默认使用中国大陆 API。保存后重新打开密钥窗口，点「测试 API」发送固定的英文测试句，检查模型能否返回译文。
+3. 从菜单栏选择「开启辅助功能权限…」，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 SelectionTranslate。看到菜单项打勾后，回到原应用拖选或双击选中英文，再点「翻译」。键盘用 Shift 加方向键扩展选区时也会尝试显示按钮。如果更新本地临时签名的版本后，系统设置仍开启但菜单没有打勾，请移除旧条目，再添加当前的应用程序。
 4. 如需随 macOS 登录启动，在菜单栏勾选「登录时自动启动」。
 
 在应用没有暴露可读选区时，可以按 **⌥⇧T** 读取当前选区，也可以先自己复制文字，再点菜单栏「翻译剪贴板」。普通可访问文本走 macOS 辅助功能。对 Safari 和 Chromium 系应用补查网页选区，对微信、终端、预览和 WPS 等应用的部分拖选尝试提供复制入口。需要模拟复制时，只有点翻译按钮或按快捷键才触发，并尽量原样恢复剪贴板。应用、文档和版本的实现会影响选区读取，例如图片中的英文需要先复制成文本。

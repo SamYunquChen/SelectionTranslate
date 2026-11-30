@@ -27,12 +27,15 @@ final class SelectionMonitor {
 
     func start() {
         guard monitors.isEmpty else { return }
-        let events: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp,
-                                            .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
-        if let token = NSEvent.addGlobalMonitorForEvents(matching: events, handler: { [weak self] event in
-            MainActor.assumeIsolated { self?.handle(event) }
-        }) {
-            monitors.append(token)
+        let mouseEvents: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp,
+                                                 .rightMouseDown, .otherMouseDown, .scrollWheel]
+        // Mouse selection can work when the system withholds global keyboard events.
+        for events in [mouseEvents, .keyDown] {
+            if let token = NSEvent.addGlobalMonitorForEvents(matching: events, handler: { [weak self] event in
+                MainActor.assumeIsolated { self?.handle(event) }
+            }) {
+                monitors.append(token)
+            }
         }
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
@@ -51,6 +54,8 @@ final class SelectionMonitor {
         if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
         hotKey = nil
         hotKeyHandler = nil
+        mouseDown = nil
+        didDrag = false
         cancelOffer()
     }
 
@@ -58,19 +63,22 @@ final class SelectionMonitor {
         switch event.type {
         case .leftMouseDown:
             cancelOffer()
-            mouseDown = NSEvent.mouseLocation
+            mouseDown = Self.mousePoint(for: event)
             didDrag = false
         case .leftMouseDragged:
-            if let mouseDown, !didDrag {
-                let location = NSEvent.mouseLocation
-                didDrag = hypot(location.x - mouseDown.x, location.y - mouseDown.y) >= 7
+            let location = Self.mousePoint(for: event)
+            if let mouseDown {
+                didDrag = didDrag || hypot(location.x - mouseDown.x, location.y - mouseDown.y) >= 7
+            } else {
+                didDrag = true
             }
         case .leftMouseUp:
-            guard mouseDown != nil else { return }
+            cancelOffer()
             let origin = mouseDown
             mouseDown = nil
-            let location = NSEvent.mouseLocation
+            let location = Self.mousePoint(for: event)
             let dragged = didDrag || origin.map { hypot($0.x - location.x, $0.y - location.y) >= 7 } == true
+            didDrag = false
             let extended = dragged || event.clickCount >= 2 || event.modifierFlags.contains(.shift)
             probe(mouse: location, drag: dragged, retry: extended)
         case .keyDown:
@@ -92,14 +100,14 @@ final class SelectionMonitor {
     private func probe(mouse: CGPoint? = nil, drag: Bool = false, retry: Bool = false) {
         guard let source = frontmostSource() else { return }
         pendingProbe = Task { [weak self, reader] in
-            let dragEnd = drag ? mouse.map(Self.quartzPoint) : nil
+            let pointer = mouse.map(Self.quartzPoint)
             try? await Task.sleep(for: .milliseconds(105))
             guard !Task.isCancelled, let self, self.frontmostSource()?.pid == source.pid else { return }
-            var result = await reader.read(source, dragEnd: dragEnd)
+            var result = await reader.read(source, pointer: pointer, allowCopy: drag)
             if case .empty = result, retry, !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(125))
                 guard !Task.isCancelled, self.frontmostSource()?.pid == source.pid else { return }
-                result = await reader.read(source, dragEnd: dragEnd)
+                result = await reader.read(source, pointer: pointer, allowCopy: drag)
             }
             guard !Task.isCancelled, self.frontmostSource()?.pid == source.pid else { return }
             switch result {
@@ -107,7 +115,7 @@ final class SelectionMonitor {
                 let point = mouse ?? selection.bounds.map(Self.anchorForBounds) ?? NSEvent.mouseLocation
                 self.onOffer?(.text(selection.text), point)
             case .empty(let offerCopy):
-                if offerCopy, let mouse { self.onOffer?(.copy(source), mouse) }
+                if offerCopy, !IsSecureEventInputEnabled(), let mouse { self.onOffer?(.copy(source), mouse) }
             case .blocked:
                 break
             }
@@ -125,7 +133,8 @@ final class SelectionMonitor {
             guard !Task.isCancelled, self.frontmostSource()?.pid == source.pid else { return }
             switch result {
             case .text(let selection): self.onTranslate?(.text(selection.text))
-            case .empty: self.onTranslate?(.copy(source))
+            case .empty where !IsSecureEventInputEnabled(): self.onTranslate?(.copy(source))
+            case .empty: self.onShortcutUnavailable?()
             case .blocked: self.onShortcutUnavailable?()
             }
         }
@@ -138,9 +147,13 @@ final class SelectionMonitor {
     }
 
     private func frontmostSource() -> SourceApplication? {
-        guard !IsSecureEventInputEnabled(), let app = NSWorkspace.shared.frontmostApplication,
+        guard let app = NSWorkspace.shared.frontmostApplication,
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
         return SourceApplication(app)
+    }
+
+    private static func mousePoint(for event: NSEvent) -> CGPoint {
+        event.cgEvent.map { quartzPoint($0.location) } ?? NSEvent.mouseLocation
     }
 
     private static func quartzPoint(_ point: CGPoint) -> CGPoint {

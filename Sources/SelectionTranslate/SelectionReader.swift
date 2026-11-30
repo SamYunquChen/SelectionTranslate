@@ -49,15 +49,15 @@ final class SelectionReader: @unchecked Sendable {
     private let queue = DispatchQueue(label: "SelectionTranslate.Accessibility", qos: .userInitiated)
     private var enabledChromiumPIDs = Set<pid_t>()
 
-    func read(_ source: SourceApplication, dragEnd: CGPoint? = nil) async -> SelectionResult {
+    func read(_ source: SourceApplication, pointer: CGPoint? = nil, allowCopy: Bool = false) async -> SelectionResult {
         await withCheckedContinuation { continuation in
             queue.async {
-                continuation.resume(returning: self.readSelection(source, dragEnd: dragEnd))
+                continuation.resume(returning: self.readSelection(source, pointer: pointer, allowCopy: allowCopy))
             }
         }
     }
 
-    private func readSelection(_ source: SourceApplication, dragEnd: CGPoint?) -> SelectionResult {
+    private func readSelection(_ source: SourceApplication, pointer: CGPoint?, allowCopy: Bool) -> SelectionResult {
         let app = AXUIElementCreateApplication(source.pid)
         AXUIElementSetMessagingTimeout(app, 0.16)
         let deadline = ProcessInfo.processInfo.systemUptime + 0.52
@@ -66,27 +66,30 @@ final class SelectionReader: @unchecked Sendable {
             enabledChromiumPIDs.insert(source.pid)
         }
 
-        let focused = element(app, kAXFocusedUIElementAttribute)
-        var current = focused
         var seen = Set<AXUIElement>()
-        var focusedFieldIsEmpty = false
-        for _ in 0..<7 {
-            guard let candidate = current, seen.insert(candidate).inserted else { break }
-            if isSecure(candidate) { return .blocked }
-            if let text = selectedText(candidate) {
-                if !text.isEmpty { return selection(text, candidate) }
-                if candidate == focused, let role = role(candidate), ["AXTextField", "AXTextArea"].contains(role) {
-                    focusedFieldIsEmpty = true
+        func inspect(_ start: AXUIElement?) -> SelectionResult? {
+            var current = start
+            for _ in 0..<7 {
+                guard let candidate = current, seen.insert(candidate).inserted else { break }
+                if isSecure(candidate) { return .blocked }
+                if let text = selectedText(candidate), !text.isEmpty { return selection(text, candidate) }
+                if source.hasWebContent, role(candidate) == "AXWebArea", let selection = webSelection(candidate) {
+                    return selection
                 }
+                if ProcessInfo.processInfo.systemUptime > deadline { break }
+                current = element(candidate, kAXParentAttribute)
             }
-            if source.hasWebContent, role(candidate) == "AXWebArea", let selection = webSelection(candidate) {
-                return selection
-            }
-            if ProcessInfo.processInfo.systemUptime > deadline { break }
-            current = element(candidate, kAXParentAttribute)
+            return nil
         }
 
-        guard !focusedFieldIsEmpty, source.hasWebContent || (dragEnd != nil && source.permitsDragFallback),
+        let focused = element(app, kAXFocusedUIElementAttribute) ?? systemFocus(for: source.pid)
+        if let selected = inspect(focused) { return selected }
+
+        // A document can expose its selection under the pointer while focus remains in an editor or toolbar.
+        let hit = pointer.flatMap { element(at: $0, in: app) }
+        if let selected = inspect(hit) { return selected }
+
+        guard source.hasWebContent || (allowCopy && pointer != nil),
               let window = element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute) else {
             return .empty(offerCopy: false)
         }
@@ -105,21 +108,30 @@ final class SelectionReader: @unchecked Sendable {
             }
         }
 
-        guard let dragEnd, source.permitsDragFallback,
-              let frame = frame(window), frame.insetBy(dx: 12, dy: 12).contains(dragEnd),
-              dragEnd.y > frame.minY + 34 else { return .empty(offerCopy: false) }
-        var hit: AXUIElement?
-        if AXUIElementCopyElementAtPosition(app, Float(dragEnd.x), Float(dragEnd.y), &hit) == .success,
-           let hit {
-            if isSecure(hit) { return .blocked }
-            if let text = selectedText(hit) {
-                if !text.isEmpty { return selection(text, hit) }
-                return .empty(offerCopy: false)
-            }
+        guard allowCopy, let pointer, let frame = frame(window), frame.insetBy(dx: 12, dy: 12).contains(pointer),
+              pointer.y > frame.minY + 34 else { return .empty(offerCopy: false) }
+        if let hit {
             let controls = ["AXButton", "AXCheckBox", "AXScrollBar", "AXSlider", "AXSplitter", "AXTabGroup", "AXMenuItem"]
             if let role = role(hit), controls.contains(role) { return .empty(offerCopy: false) }
+            if selectedText(hit) == "" { return .empty(offerCopy: false) }
         }
-        return .empty(offerCopy: true)
+        let textRoles = ["AXStaticText", "AXTextArea", "AXTextField", "AXWebArea"]
+        let hitText = hit.flatMap(role).map(textRoles.contains) ?? false
+        return .empty(offerCopy: source.permitsDragFallback || hitText)
+    }
+
+    private func systemFocus(for pid: pid_t) -> AXUIElement? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.16)
+        guard let focused = element(system, kAXFocusedUIElementAttribute) else { return nil }
+        var owner: pid_t = 0
+        return AXUIElementGetPid(focused, &owner) == .success && owner == pid ? focused : nil
+    }
+
+    private func element(at point: CGPoint, in app: AXUIElement) -> AXUIElement? {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        return hit
     }
 
     private func selection(_ text: String, _ element: AXUIElement) -> SelectionResult {
@@ -145,14 +157,19 @@ final class SelectionReader: @unchecked Sendable {
     }
 
     private func selectedText(_ element: AXUIElement) -> String? {
-        if let text = value(element, kAXSelectedTextAttribute) as? String { return text }
+        let direct = value(element, kAXSelectedTextAttribute) as? String
+        if let direct, !direct.isEmpty { return direct }
         guard let range = value(element, kAXSelectedTextRangeAttribute),
-              CFGetTypeID(range) == AXValueGetTypeID() else { return nil }
+              CFGetTypeID(range) == AXValueGetTypeID() else { return direct }
         var selected = CFRange()
         guard AXValueGetValue(range as! AXValue, .cfRange, &selected),
               selected.location >= 0, selected.length >= 0 else { return nil }
         if selected.length == 0 { return "" }
-        return parameterizedValue(element, kAXStringForRangeParameterizedAttribute, range) as? String
+        if let text = parameterizedValue(element, kAXStringForRangeParameterizedAttribute, range) as? String,
+           !text.isEmpty { return text }
+        guard let contents = value(element, kAXValueAttribute) as? NSString,
+              selected.location <= contents.length, selected.length <= contents.length - selected.location else { return nil }
+        return contents.substring(with: NSRange(location: selected.location, length: selected.length))
     }
 
     private func boundsForRange(_ element: AXUIElement, _ attribute: String, _ range: CFTypeRef) -> CGRect? {

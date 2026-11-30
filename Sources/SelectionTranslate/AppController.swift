@@ -15,6 +15,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var permissionTimer: Timer?
     private var clipboardRequest: Task<Void, Never>?
     private var monitoring = false
+    private var promptedForAccessibility = false
     private var permissionItem: NSMenuItem!
     private var loginItem: NSMenuItem!
     private var shortcutItem: NSMenuItem!
@@ -31,6 +32,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateMonitoring() }
         }
+        DispatchQueue.main.async { [weak self] in self?.promptForAccessibilityIfNeeded() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -69,8 +71,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.dismiss()
         monitor.cancelOffer()
         updateMonitoring()
-        permissionItem.title = monitoring ? "辅助功能权限已开启" : "开启辅助功能权限…"
-        permissionItem.action = monitoring ? nil : #selector(openAccessibility)
         shortcutItem.title = monitor.shortcutIsRegistered ? "翻译选区快捷键  ⌥⇧T" : "翻译选区快捷键未启用"
         loginItem.title = login.status == .requiresApproval ? "在系统设置中允许自动启动…" : "登录时自动启动"
         loginItem.state = login.status == .enabled ? .on : .off
@@ -106,12 +106,33 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateMonitoring() {
         let allowed = AXIsProcessTrusted()
+        permissionItem.title = allowed ? "辅助功能权限" : "开启辅助功能权限…"
+        permissionItem.state = allowed ? .on : .off
         guard allowed != monitoring else { return }
         monitoring = allowed
-        if allowed { monitor.start() } else { monitor.stop() }
+        if allowed {
+            monitor.start()
+            promptedForAccessibility = false
+        } else {
+            monitor.stop()
+            DispatchQueue.main.async { [weak self] in self?.promptForAccessibilityIfNeeded() }
+        }
+    }
+
+    private func promptForAccessibilityIfNeeded() {
+        guard !promptedForAccessibility, !AXIsProcessTrusted() else { return }
+        promptedForAccessibility = true
+        let alert = NSAlert()
+        alert.messageText = "开启辅助功能权限"
+        alert.informativeText = "划词按钮需要此权限。请在「系统设置 → 隐私与安全性 → 辅助功能」中允许划词翻译。若设置已开启而菜单未勾选，请移除旧条目并重新添加当前版本。"
+        alert.addButton(withTitle: "打开系统设置")
+        alert.addButton(withTitle: "稍后")
+        activate()
+        if alert.runModal() == .alertFirstButtonReturn { openAccessibility() }
     }
 
     @objc private func openAccessibility() {
+        promptedForAccessibility = true
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
         if AXIsProcessTrustedWithOptions(options as CFDictionary) { updateMonitoring() }
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
@@ -170,9 +191,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func configureKey() {
         let model = settings.model
-        let existing: Bool
-        do { existing = try settings.key(for: model) != nil }
+        let storedKey: String?
+        do { storedKey = try settings.key(for: model) }
         catch { showMessage(error.localizedDescription); return }
+        let existing = storedKey != nil
 
         let alert = NSAlert()
         alert.messageText = model.title
@@ -180,9 +202,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let fieldWidth: CGFloat = 268
         let fieldHeight: CGFloat = 26
         let regionHeight: CGFloat = model == .kimi ? 36 : 0
+        let testHeight: CGFloat = existing ? 74 : 0
+        let fieldY = regionHeight + testHeight
         // NSAlert sizes its accessory from its frame before the alert is shown.
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: fieldHeight + regionHeight))
-        let field = APIKeyField(frame: NSRect(x: 0, y: regionHeight, width: fieldWidth, height: fieldHeight))
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: fieldHeight + fieldY))
+        let field = APIKeyField(frame: NSRect(x: 0, y: fieldY, width: fieldWidth, height: fieldHeight))
         field.placeholderString = existing ? "输入新密钥" : "API 密钥"
         field.setAccessibilityLabel("API 密钥")
         field.autoresizingMask = [.width]
@@ -190,7 +214,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let regions: NSPopUpButton?
         if model == .kimi {
-            let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: 26))
+            let popup = NSPopUpButton(frame: NSRect(x: 0, y: testHeight, width: fieldWidth, height: 26))
             popup.addItems(withTitles: ["中国大陆 API", "国际 API"])
             popup.selectItem(at: settings.kimiMainland ? 0 : 1)
             popup.autoresizingMask = [.width]
@@ -199,6 +223,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             regions = nil
         }
+        var apiTest: APIKeyTestView?
+        if let storedKey {
+            let view = APIKeyTestView(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: testHeight)) {
+                let entered = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = entered.isEmpty ? storedKey : try Self.validateKey(entered)
+                let mainland = regions?.indexOfSelectedItem == 0
+                return model.provider(apiKey: key, kimiMainland: mainland)
+            }
+            apiTest = view
+            accessory.addSubview(view)
+        }
+        defer { apiTest?.cancel() }
         alert.accessoryView = accessory
         alert.addButton(withTitle: "保存")
         alert.addButton(withTitle: "取消")
@@ -211,11 +247,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .alertFirstButtonReturn:
                 let key = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !key.isEmpty {
-                    guard key.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }) else {
-                        showMessage("密钥必须是没有空格的 API 密钥。")
-                        return
-                    }
-                    try settings.setKey(key, for: model)
+                    try settings.setKey(Self.validateKey(key), for: model)
                 }
                 if let regions { settings.kimiMainland = regions.indexOfSelectedItem == 0 }
             case .alertThirdButtonReturn where existing:
@@ -226,6 +258,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch {
             showMessage(error.localizedDescription)
         }
+    }
+
+    private static func validateKey(_ key: String) throws -> String {
+        guard key.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }) else { throw InvalidKey() }
+        return key
     }
 
     private func activate() {
@@ -244,6 +281,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private struct MissingKey: LocalizedError {
         let model: ModelChoice
         var errorDescription: String? { "请从菜单栏为 \(model.title) 设置 API 密钥。" }
+    }
+
+    private struct InvalidKey: LocalizedError {
+        var errorDescription: String? { "密钥必须是没有空格的 API 密钥。" }
     }
 }
 

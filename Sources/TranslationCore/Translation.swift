@@ -9,6 +9,18 @@ public protocol TranslationProvider: Sendable {
     func translate(_ segments: [TranslationSegment]) async throws -> [Int: String]
 }
 
+public extension TranslationProvider {
+    /// Exercises the same endpoint and response parsing as a translation.
+    func testConnection() async throws -> String {
+        let sample = try TranslationText.segments(in: "The API connection is working.")
+        let result = try await translate(sample)
+        guard let response = result[0], !response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw TranslationError.incompleteResponse
+        }
+        return response
+    }
+}
+
 public enum TranslationError: LocalizedError, Equatable {
     case selectionTooLong
     case invalidResponse

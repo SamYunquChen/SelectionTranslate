@@ -38,11 +38,13 @@ public struct ChatModel: Sendable {
 public struct ChatCompletionsProvider: TranslationProvider {
     private let model: ChatModel
     private let apiKey: String
+    private let reasoningEffort: ReasoningEffort?
     private let session: URLSession
 
-    public init(model: ChatModel, apiKey: String, session: URLSession? = nil) {
+    public init(model: ChatModel, apiKey: String, reasoningEffort: ReasoningEffort? = nil, session: URLSession? = nil) {
         self.model = model
         self.apiKey = apiKey
+        self.reasoningEffort = model.resolveReasoningEffort(reasoningEffort)
         self.session = session ?? Self.session
     }
 
@@ -87,16 +89,21 @@ public struct ChatCompletionsProvider: TranslationProvider {
         case .jsonObject:
             body["max_tokens"] = 6_144
         case .deepSeek:
-            body["thinking"] = ["type": "disabled"]
+            if let reasoningEffort, reasoningEffort != .off {
+                body["thinking"] = ["type": "enabled"]
+                body["reasoning_effort"] = reasoningEffort.rawValue
+            } else {
+                body["thinking"] = ["type": "disabled"]
+            }
             body["max_tokens"] = 6_144
-        case .kimi:
-            body["reasoning_effort"] = "low"
+        case .kimi, .kimiCodingPlan:
+            if let reasoningEffort { body["reasoning_effort"] = reasoningEffort.rawValue }
             body["max_completion_tokens"] = 10_240
-            body["response_format"] = Self.kimiResponseFormat
-        case .kimiCodingPlan(let selected):
-            if selected != .k27CodeHighSpeed { body["reasoning_effort"] = "low" }
-            body["max_completion_tokens"] = 10_240
-            body.removeValue(forKey: "response_format")
+            if case .kimi = model.options {
+                body["response_format"] = Self.kimiResponseFormat
+            } else {
+                body.removeValue(forKey: "response_format")
+            }
         }
         var request = URLRequest(url: model.endpoint, timeoutInterval: 90)
         request.httpMethod = "POST"

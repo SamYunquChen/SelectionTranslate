@@ -29,6 +29,13 @@ import Testing
     #expect(result == [0: "一个短句。", 1: "另一段。"])
 }
 
+@Test(arguments: [ReasoningEffort.low, .high, .max])
+func deepSeekEnablesRequestedReasoning(_ effort: ReasoningEffort) async throws {
+    let provider = ChatCompletionsProvider(model: .deepSeekFlash, apiKey: "test-value", reasoningEffort: effort, session: stubSession())
+    let rows = try TranslationText.segments(in: "A short sentence.\n\(effort.rawValue)")
+    #expect(try await provider.translate(rows)[1] == "另一段。")
+}
+
 @Test func kimiRequestUsesLowReasoningAndStructuredOutput() async throws {
     let mainland = ChatModel.kimiPro(mainland: true)
     #expect(mainland.endpoint.host == "api.moonshot.cn")
@@ -41,10 +48,30 @@ import Testing
 
 @Test(arguments: KimiCodingModel.allCases)
 func kimiCodingPlanUsesSelectedModelAndReadsFencedJSON(_ model: KimiCodingModel) async throws {
-    let provider = ChatCompletionsProvider(model: .kimiCodingPlanChina(model), apiKey: "test-value", session: stubSession())
+    let provider = ChatCompletionsProvider(model: .kimiCodingPlanChina(model), apiKey: "test-value",
+                                           reasoningEffort: model == .k27CodeHighSpeed ? .off : nil, session: stubSession())
     let rows = try TranslationText.segments(in: "\(model.rawValue)\nAnother paragraph.")
     let result = try await provider.translate(rows)
     #expect(result == [0: "一个短句。", 1: "另一段。"])
+}
+
+@Test(arguments: [KimiCodingModel.k28Preview, .k3, .k3Context256K, .k31Pro, .k31ProHighSpeed])
+func codingPlanDisablesReasoningOnlyWhenTheModelStaysSelected(_ model: KimiCodingModel) async throws {
+    let chatModel = ChatModel.kimiCodingPlanChina(model)
+    let canDisable = model == .k28Preview
+    #expect(chatModel.availableReasoningEfforts.contains(.off) == canDisable)
+    let provider = ChatCompletionsProvider(model: chatModel, apiKey: "test-value", reasoningEffort: .off, session: stubSession())
+    let expected: ReasoningEffort = canDisable ? .off : .low
+    let rows = try TranslationText.segments(in: "\(model.rawValue)\n\(expected.rawValue)")
+    #expect(try await provider.translate(rows)[0] == "一个短句。")
+}
+
+@Test func kimiOpenPlatformReceivesSelectedEffort() async throws {
+    let model = ChatModel.kimiPro(mainland: true)
+    #expect(model.availableReasoningEfforts == [.low, .high, .max])
+    let provider = ChatCompletionsProvider(model: model, apiKey: "test-value", reasoningEffort: .max, session: stubSession())
+    let rows = try TranslationText.segments(in: "A short sentence.\nmax")
+    #expect(try await provider.translate(rows)[1] == "另一段。")
 }
 
 @Test func codingPlanPermissionErrorIdentifiesSelectedModel() async throws {
@@ -137,15 +164,18 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
         let source = try #require(messages.last?["content"])
         let rows = try JSONDecoder().decode([TranslationSegment].self, from: Data(source.utf8))
         #expect(rows.map(\.id) == [0, 1])
+        let expectedEffort = rows.last.flatMap { ReasoningEffort(rawValue: $0.text) }
         switch url.host {
         case "api.deepseek.com":
             #expect(url.path == "/chat/completions")
             #expect(fields["model"] as? String == "deepseek-flash")
-            #expect((fields["thinking"] as? [String: String])?["type"] == "disabled")
+            let enabled = expectedEffort != nil && expectedEffort != .off
+            #expect((fields["thinking"] as? [String: String])?["type"] == (enabled ? "enabled" : "disabled"))
+            #expect((fields["reasoning_effort"] as? String) == (enabled ? expectedEffort?.rawValue : nil))
         case "api.moonshot.cn":
             #expect(url.path == "/v1/chat/completions")
             #expect(fields["model"] as? String == "kimi-k3.1-pro")
-            #expect(fields["reasoning_effort"] as? String == "low")
+            #expect(fields["reasoning_effort"] as? String == (expectedEffort ?? .low).rawValue)
             #expect((fields["response_format"] as? [String: Any])?["type"] as? String == "json_schema")
             #expect(fields["thinking"] == nil)
         case "api.kimi.com":
@@ -155,7 +185,7 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
             if expected == .k27CodeHighSpeed {
                 #expect(fields["reasoning_effort"] == nil)
             } else {
-                #expect(fields["reasoning_effort"] as? String == "low")
+                #expect(fields["reasoning_effort"] as? String == (expectedEffort ?? .low).rawValue)
             }
             #expect(fields["max_completion_tokens"] as? Int == 10_240)
             #expect(fields["response_format"] == nil)

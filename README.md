@@ -13,8 +13,9 @@ macOS 菜单栏英译中工具。选中英文后点击浮出的「翻译」，�
 
 ## 模型与数据
 
-- [DeepSeek V4.1 Flash](https://api-docs.deepseek.com/quick_start/pricing/) 使用 `deepseek-flash`，关闭思考。
-- [Kimi 开放平台](https://platform.kimi.com/docs/guide/kimi-k3-1-pro-quickstart) 使用 `kimi-k3.1-pro`。[Kimi Coding Plan](https://www.kimi.com/code/docs/kimi-code/models.html) 可选 `k3.1-pro`、`k3.1-pro-highspeed`、`k3`、`k3-256k`、`kimi-for-coding` 和 `kimi-for-coding-highspeed`。可用模型取决于订阅档位。支持调节推理强度的模型采用 `low`。
+- [DeepSeek V4.1 Flash](https://api-docs.deepseek.com/quick_start/pricing/) 使用 `deepseek-flash`，默认关闭推理。
+- [Kimi 开放平台](https://platform.kimi.com/docs/guide/kimi-k3-1-pro-quickstart) 使用 `kimi-k3.1-pro`。[Kimi Coding Plan](https://www.kimi.com/code/docs/kimi-code/models.html) 可选 `k3.1-pro`、`k3.1-pro-highspeed`、`k3`、`k3-256k`、`kimi-for-coding` 和 `kimi-for-coding-highspeed`。可用模型取决于订阅档位。
+- 菜单栏的「推理程度」按模型记住选择，灰色表示该模型无法使用此档。Kimi 的可调模型默认选「低」，K2.7 Code Highspeed 由服务端固定开启。Coding Plan 的 K3 和 K3 256K 在关闭推理时会切换到 K2.8 Preview，因此这两个模型的「关闭」显示为灰色。
 - 同一 Coding Plan 接口的六个模型共用一把密钥。两个开放平台端点各自保存密钥。升级时，原先保存的 Kimi 密钥继续用于原先选中的接口。
 - 密钥保存在 macOS 钥匙串，窗口大小和模型偏好保存在系统偏好设置。选中文本只保留在内存里，点翻译或使用翻译快捷键后才把待译文字交给当前模型。应用不保存翻译历史。
 

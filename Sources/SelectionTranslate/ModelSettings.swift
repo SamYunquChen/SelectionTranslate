@@ -19,9 +19,8 @@ enum ModelChoice: String {
         }
     }
 
-    func provider(apiKey: String, kimiEndpoint: KimiAPIEndpoint, codingModel: KimiCodingModel) -> any TranslationProvider {
-        let model: ChatModel = self == .deepSeek ? .deepSeekFlash : kimiEndpoint.chatModel(codingModel: codingModel)
-        return ChatCompletionsProvider(model: model, apiKey: apiKey)
+    func chatModel(kimiEndpoint: KimiAPIEndpoint, codingModel: KimiCodingModel) -> ChatModel {
+        self == .deepSeek ? .deepSeekFlash : kimiEndpoint.chatModel(codingModel: codingModel)
     }
 }
 
@@ -72,6 +71,20 @@ struct ModelSettings {
     var kimiCodingModel: KimiCodingModel {
         get { defaults.string(forKey: "kimiCodingModel").flatMap(KimiCodingModel.init(rawValue:)) ?? .k31Pro }
         nonmutating set { defaults.set(newValue.rawValue, forKey: "kimiCodingModel") }
+    }
+
+    func reasoningEffort(for model: ChatModel) -> ReasoningEffort? {
+        let preferred = defaults.string(forKey: reasoningKey(for: model)).flatMap(ReasoningEffort.init(rawValue:))
+        return model.resolveReasoningEffort(preferred)
+    }
+
+    func setReasoningEffort(_ effort: ReasoningEffort, for model: ChatModel) {
+        guard model.availableReasoningEfforts.contains(effort) else { return }
+        defaults.set(effort.rawValue, forKey: reasoningKey(for: model))
+    }
+
+    private func reasoningKey(for model: ChatModel) -> String {
+        "reasoningEffort.\(model.endpoint.absoluteString).\(model.id)"
     }
 
     private func keyQuery(_ model: ModelChoice, kimiEndpoint: KimiAPIEndpoint) -> [String: Any] {

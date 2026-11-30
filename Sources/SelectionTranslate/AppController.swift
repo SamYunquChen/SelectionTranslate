@@ -22,6 +22,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var currentModelItem: NSMenuItem!
     private var brandItems: [ModelChoice: NSMenuItem] = [:]
     private var modelItems: [MenuModelChoice: NSMenuItem] = [:]
+    private var reasoningItems: [ReasoningEffort: NSMenuItem] = [:]
+    private var fixedReasoningItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureMenu()
@@ -63,6 +65,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brandItems[.deepSeek] = addSubmenu(deepSeekMenu, to: models)
         addSubmenu(models, to: menu)
 
+        let reasoning = NSMenu(title: "推理程度")
+        reasoning.autoenablesItems = false
+        fixedReasoningItem = reasoning.addItem(withTitle: "推理由服务端固定开启", action: nil, keyEquivalent: "")
+        fixedReasoningItem.isEnabled = false
+        for effort in ReasoningEffort.allCases {
+            let item = reasoning.addItem(withTitle: effort.menuTitle, action: #selector(selectReasoningEffort(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = effort.rawValue
+            reasoningItems[effort] = item
+        }
+        addSubmenu(reasoning, to: menu)
+
         menu.addItem(.separator())
         let key = menu.addItem(withTitle: "设置当前模型的 API 密钥…", action: #selector(configureKey), keyEquivalent: "")
         key.target = self
@@ -79,6 +93,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         quit.target = NSApp
         statusItem.menu = menu
         updateModelMenuChecks()
+        updateReasoningMenu()
         updateModelIcon()
     }
 
@@ -104,6 +119,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loginItem.title = login.status == .requiresApproval ? "在系统设置中允许自动启动…" : "登录时自动启动"
         loginItem.state = login.status == .enabled ? .on : .off
         updateModelMenuChecks()
+        updateReasoningMenu()
     }
 
     @objc private func selectModel(_ sender: NSMenuItem) {
@@ -120,7 +136,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             settings.model = .kimi
         }
         updateModelMenuChecks()
+        updateReasoningMenu()
         updateModelIcon()
+    }
+
+    @objc private func selectReasoningEffort(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? String, let effort = ReasoningEffort(rawValue: value) else { return }
+        settings.setReasoningEffort(effort, for: currentChatModel)
+        updateReasoningMenu()
+    }
+
+    private var currentChatModel: ChatModel {
+        settings.model.chatModel(kimiEndpoint: settings.kimiEndpoint, codingModel: settings.kimiCodingModel)
+    }
+
+    private func updateReasoningMenu() {
+        let model = currentChatModel
+        let available = model.availableReasoningEfforts
+        let selected = settings.reasoningEffort(for: model)
+        fixedReasoningItem.isHidden = !available.isEmpty
+        for (effort, item) in reasoningItems {
+            item.isEnabled = available.contains(effort)
+            item.state = effort == selected ? .on : .off
+        }
     }
 
     private var currentMenuModel: MenuModelChoice {
@@ -243,17 +281,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func present(_ text: String, model: ModelChoice) {
         let endpoint = settings.kimiEndpoint
-        let codingModel = settings.kimiCodingModel
+        let chatModel = model.chatModel(kimiEndpoint: endpoint, codingModel: settings.kimiCodingModel)
+        let effort = settings.reasoningEffort(for: chatModel)
         window.present(text) { [settings] in
             guard let key = try settings.key(for: model, kimiEndpoint: endpoint) else { throw MissingKey(model: model) }
-            return model.provider(apiKey: key, kimiEndpoint: endpoint, codingModel: codingModel)
+            return ChatCompletionsProvider(model: chatModel, apiKey: key, reasoningEffort: effort)
         }
     }
 
     @objc private func configureKey() {
         let model = settings.model
         let endpoint = settings.kimiEndpoint
-        let codingModel = settings.kimiCodingModel
+        let chatModel = model.chatModel(kimiEndpoint: endpoint, codingModel: settings.kimiCodingModel)
+        let effort = settings.reasoningEffort(for: chatModel)
         let storedKey: String?
         do { storedKey = try settings.key(for: model, kimiEndpoint: endpoint) }
         catch { showMessage(error.localizedDescription); return }
@@ -279,7 +319,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let view = APIKeyTestView(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: testHeight)) {
                 let entered = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 let key = entered.isEmpty ? storedKey : try Self.validateKey(entered)
-                return model.provider(apiKey: key, kimiEndpoint: endpoint, codingModel: codingModel)
+                return ChatCompletionsProvider(model: chatModel, apiKey: key, reasoningEffort: effort)
             }
             apiTest = view
             accessory.addSubview(view)
@@ -348,6 +388,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private struct InvalidKey: LocalizedError {
         var errorDescription: String? { "密钥必须是没有空格的 API 密钥。" }
+    }
+}
+
+private extension ReasoningEffort {
+    var menuTitle: String {
+        switch self {
+        case .off: "关闭"
+        case .low: "低"
+        case .high: "高"
+        case .max: "最高"
+        }
     }
 }
 

@@ -3,12 +3,14 @@ import Security
 import TranslationCore
 
 enum ModelChoice: String {
-    case deepSeek, kimi
+    case deepSeek, kimi, codex, claude
 
     var title: String {
         switch self {
         case .deepSeek: "DeepSeek V4.1 Flash"
         case .kimi: "Kimi"
+        case .codex: "GPT"
+        case .claude: "Claude"
         }
     }
 
@@ -16,11 +18,9 @@ enum ModelChoice: String {
         switch self {
         case .deepSeek: "D"
         case .kimi: "K"
+        case .codex: "G"
+        case .claude: "C"
         }
-    }
-
-    func chatModel(kimiEndpoint: KimiAPIEndpoint, codingModel: KimiCodingModel) -> ChatModel {
-        self == .deepSeek ? .deepSeekFlash : kimiEndpoint.chatModel(codingModel: codingModel)
     }
 }
 
@@ -35,13 +35,6 @@ enum KimiAPIEndpoint: String {
         }
     }
 
-    func chatModel(codingModel: KimiCodingModel) -> ChatModel {
-        switch self {
-        case .openPlatformChina: .kimiPro(mainland: true)
-        case .openPlatformInternational: .kimiPro(mainland: false)
-        case .codingPlanChina: .kimiCodingPlanChina(codingModel)
-        }
-    }
 }
 
 struct ModelSettings {
@@ -73,6 +66,16 @@ struct ModelSettings {
         nonmutating set { defaults.set(newValue.rawValue, forKey: "kimiCodingModel") }
     }
 
+    func subscriptionModel(for service: SubscriptionService) -> SubscriptionModel {
+        if let saved = defaults.string(forKey: "subscriptionModel.\(service.rawValue)"),
+           let selected = SubscriptionModel(rawValue: saved), selected.service == service { return selected }
+        return service == .codex ? .gptSol : .claudeSonnet
+    }
+
+    func setSubscriptionModel(_ model: SubscriptionModel) {
+        defaults.set(model.rawValue, forKey: "subscriptionModel.\(model.service.rawValue)")
+    }
+
     func reasoningEffort(for model: ChatModel) -> ReasoningEffort? {
         let preferred = defaults.string(forKey: reasoningKey(for: model)).flatMap(ReasoningEffort.init(rawValue:))
         return model.resolveReasoningEffort(preferred)
@@ -81,6 +84,17 @@ struct ModelSettings {
     func setReasoningEffort(_ effort: ReasoningEffort, for model: ChatModel) {
         guard model.availableReasoningEfforts.contains(effort) else { return }
         defaults.set(effort.rawValue, forKey: reasoningKey(for: model))
+    }
+
+    func reasoningEffort(for model: SubscriptionModel) -> ReasoningEffort {
+        let preferred = defaults.string(forKey: "reasoningEffort.\(model.service.usageID).\(model.rawValue)")
+            .flatMap(ReasoningEffort.init(rawValue:))
+        return model.resolveReasoningEffort(preferred)
+    }
+
+    func setReasoningEffort(_ effort: ReasoningEffort, for model: SubscriptionModel) {
+        guard model.availableReasoningEfforts.contains(effort) else { return }
+        defaults.set(effort.rawValue, forKey: "reasoningEffort.\(model.service.usageID).\(model.rawValue)")
     }
 
     private func reasoningKey(for model: ChatModel) -> String {

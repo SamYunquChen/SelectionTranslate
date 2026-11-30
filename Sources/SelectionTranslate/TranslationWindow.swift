@@ -120,18 +120,17 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
             return
         }
         document.phase = .translating
+        let documentID = document.documentID
         work = Task { [weak self] in
             do {
                 for batch in TranslationText.batches(pending) {
                     try Task.checkCancellation()
-                    let result = try await provider.translate(batch)
-                    try Task.checkCancellation()
-                    guard let self else { return }
-                    guard batch.allSatisfy({ result[$0.id] != nil }) else { throw TranslationError.incompleteResponse }
-                    var rows = self.document.rows
-                    for segment in batch { rows[segment.id].translation = result[segment.id] }
-                    self.document.rows = rows
+                    try await provider.translateProgressively(batch) { [weak self] segment in
+                        guard !Task.isCancelled else { return }
+                        await self?.display(segment, in: documentID)
+                    }
                 }
+                try Task.checkCancellation()
                 self?.document.phase = .finished
             } catch {
                 guard !Task.isCancelled else { return }
@@ -146,6 +145,12 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
                 self?.document.phase = .failed(message, canRetry: true)
             }
         }
+    }
+
+    private func display(_ segment: TranslationSegment, in documentID: UUID) {
+        guard document.documentID == documentID, document.rows.indices.contains(segment.id),
+              document.rows[segment.id].translation == nil else { return }
+        document.rows[segment.id].translation = segment.text
     }
 
     private func cancel() {
@@ -197,30 +202,25 @@ private struct ComparisonView: View {
     var body: some View {
         let documentID = document.documentID
         VStack(spacing: 0) {
-            ScrollViewReader { scroll in
-                ScrollView {
-                    LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                        Color.clear.frame(height: 0).id("documentTop").accessibilityHidden(true)
-                        Section {
-                            ForEach(document.rows) { row in
-                                HStack(alignment: .top, spacing: 0) {
-                                    cell(row.segment.text)
-                                    if let translation = row.translation, !translation.isEmpty {
-                                        cell(translation).onAppear { onTranslationShown(documentID) }
-                                    } else {
-                                        cell("")
-                                    }
+            ScrollView {
+                LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    Section {
+                        ForEach(document.rows) { row in
+                            HStack(alignment: .top, spacing: 0) {
+                                cell(row.segment.text)
+                                if let translation = row.translation, !translation.isEmpty {
+                                    cell(translation).id(documentID).onAppear { onTranslationShown(documentID) }
+                                } else {
+                                    cell("")
                                 }
                             }
-                        } header: {
-                            headers
                         }
+                    } header: {
+                        headers
                     }
                 }
-                .id(documentID)
-                .onChange(of: documentID) { _ in scroll.scrollTo("documentTop", anchor: .top) }
-                .background(Color(nsColor: .textBackgroundColor))
             }
+            .background(Color(nsColor: .textBackgroundColor))
             statusBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -7,9 +7,24 @@ public struct TranslationSegment: Codable, Equatable, Sendable, Identifiable {
 
 public protocol TranslationProvider: Sendable {
     func translate(_ segments: [TranslationSegment]) async throws -> [Int: String]
+    func translateProgressively(_ segments: [TranslationSegment],
+                                onSegment: @Sendable (TranslationSegment) async -> Void) async throws
 }
 
 public extension TranslationProvider {
+    func translateProgressively(_ segments: [TranslationSegment],
+                                onSegment: @Sendable (TranslationSegment) async -> Void) async throws {
+        for segment in segments {
+            try Task.checkCancellation()
+            let result = try await translate([segment])
+            guard let text = result[segment.id], !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw TranslationError.incompleteResponse
+            }
+            try Task.checkCancellation()
+            await onSegment(TranslationSegment(id: segment.id, text: text))
+        }
+    }
+
     /// Exercises the same endpoint and response parsing as a translation.
     func testConnection() async throws -> String {
         let sample = try TranslationText.segments(in: "The API connection is working.")

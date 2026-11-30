@@ -1,0 +1,108 @@
+import Foundation
+
+enum LocalCLIError: LocalizedError {
+    case executableMissing(String)
+    case subscriptionRequired(String)
+    case claudeNetworkRejected
+    case remoteFailure(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .executableMissing(let name): "找不到官方命令行工具 \(name)。请安装后重试。"
+        case .subscriptionRequired(let command): "未检测到个人订阅登录。请在终端运行 \(command)，用订阅账号登录后重试。"
+        case .claudeNetworkRejected: "Anthropic 拒绝了来自当前网络的 Claude Code 请求（HTTP 403）。请使用服务支持的网络后重试。"
+        case .remoteFailure(let model): "\(model) 未完成翻译。请检查订阅额度和模型权限，然后重试。"
+        }
+    }
+}
+
+struct LocalCLI {
+    private let executable: URL
+    private let environment: [String: String]
+
+    init(executable name: String) throws {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let directories = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        guard let path = directories.map({ "\($0)/\(name)" }).first(where: FileManager.default.isExecutableFile(atPath:)) else {
+            throw LocalCLIError.executableMissing(name)
+        }
+        executable = URL(fileURLWithPath: path)
+        // The official CLI owns login. Inherit no API keys, gateway overrides, or launcher settings.
+        environment = ["HOME": home, "USER": NSUserName(), "LOGNAME": NSUserName(), "PATH": directories.joined(separator: ":"),
+                       "LANG": "en_US.UTF-8", "TMPDIR": FileManager.default.temporaryDirectory.path]
+    }
+
+    func run(_ arguments: [String], input: Data? = nil, captureErrors: Bool = false, codexInstructions: String? = nil,
+             onLine: (String) async throws -> Void) async throws -> Int32 {
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent("SelectionTranslate-\(UUID())", isDirectory: true)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: false,
+                                    attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: directory) }
+
+        let process = Process()
+        let output = Pipe()
+        let reader = output.fileHandleForReading
+        let stdin = Pipe()
+        process.executableURL = executable
+        if let codexInstructions {
+            let file = directory.appendingPathComponent("instructions.txt")
+            try codexInstructions.write(to: file, atomically: true, encoding: .utf8)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            let path = String(decoding: try encoder.encode(file.path), as: UTF8.self)
+            process.arguments = Array(arguments.prefix(1)) + ["-c", "model_instructions_file=\(path)"] + arguments.dropFirst()
+        } else {
+            process.arguments = arguments
+        }
+        process.environment = environment
+        process.currentDirectoryURL = directory
+        process.standardInput = input == nil ? FileHandle.nullDevice : stdin
+        process.standardOutput = output
+        process.standardError = captureErrors ? output : FileHandle.nullDevice
+
+        let (chunks, continuation) = AsyncStream<Data>.makeStream()
+        reader.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty { continuation.finish() }
+            else { continuation.yield(data) }
+        }
+        defer { reader.readabilityHandler = nil }
+
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try process.run()
+            let timeout = Task {
+                try await Task.sleep(for: .seconds(150))
+                if process.isRunning { process.terminate() }
+            }
+            defer {
+                timeout.cancel()
+                if process.isRunning { process.terminate() }
+            }
+            try Task.checkCancellation()
+            if let input {
+                let writer = stdin.fileHandleForWriting
+                defer { try? writer.close() }
+                try writer.write(contentsOf: input)
+            }
+
+            var pending = Data()
+            for await data in chunks {
+                try Task.checkCancellation()
+                pending.append(data)
+                while let newline = pending.firstIndex(of: 10) {
+                    let line = String(decoding: pending[..<newline], as: UTF8.self)
+                    pending.removeSubrange(...newline)
+                    try await onLine(line)
+                }
+            }
+            if !pending.isEmpty { try await onLine(String(decoding: pending, as: UTF8.self)) }
+            try Task.checkCancellation()
+            process.waitUntilExit()
+            return process.terminationStatus
+        } onCancel: {
+            if process.isRunning { process.terminate() }
+        }
+    }
+}

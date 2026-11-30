@@ -21,6 +21,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var permissionItem: NSMenuItem!
     private var loginItem: NSMenuItem!
     private var shortcutItem: NSMenuItem!
+    private var credentialsItem: NSMenuItem!
     private var currentModelItem: NSMenuItem!
     private var brandItems: [ModelChoice: NSMenuItem] = [:]
     private var modelItems: [MenuModelChoice: NSMenuItem] = [:]
@@ -65,6 +66,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for model in KimiCodingModel.allCases { addModel(.kimiCodingPlan(model), to: kimiMenu) }
         brandItems[.kimi] = addSubmenu(kimiMenu, to: models)
         brandItems[.deepSeek] = addSubmenu(deepSeekMenu, to: models)
+        for service in [SubscriptionService.codex, .claude] {
+            let brand = service == .codex ? ModelChoice.codex : .claude
+            let submenu = NSMenu(title: service.title)
+            for model in SubscriptionModel.allCases where model.service == service {
+                addModel(.subscription(model), to: submenu)
+            }
+            brandItems[brand] = addSubmenu(submenu, to: models)
+        }
         addSubmenu(models, to: menu)
 
         let reasoning = NSMenu(title: "推理程度")
@@ -80,8 +89,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addSubmenu(reasoning, to: menu)
 
         menu.addItem(.separator())
-        let key = menu.addItem(withTitle: "设置当前模型的 API 密钥…", action: #selector(configureKey), keyEquivalent: "")
-        key.target = self
+        credentialsItem = menu.addItem(withTitle: "设置当前模型的 API 密钥…", action: #selector(configureCredentials), keyEquivalent: "")
+        credentialsItem.target = self
         let copy = menu.addItem(withTitle: "翻译剪贴板", action: #selector(translateClipboard), keyEquivalent: "")
         copy.target = self
         let usage = menu.addItem(withTitle: "使用统计…", action: #selector(showUsageStatistics), keyEquivalent: "")
@@ -138,6 +147,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             settings.kimiCodingModel = model
             settings.kimiEndpoint = .codingPlanChina
             settings.model = .kimi
+        case .subscription(let model):
+            settings.setSubscriptionModel(model)
+            settings.model = model.service == .codex ? .codex : .claude
         }
         updateModelMenuChecks()
         updateReasoningMenu()
@@ -146,18 +158,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func selectReasoningEffort(_ sender: NSMenuItem) {
         guard let value = sender.representedObject as? String, let effort = ReasoningEffort(rawValue: value) else { return }
-        settings.setReasoningEffort(effort, for: currentChatModel)
+        let choice = currentMenuModel
+        if let http = choice.chatModel { settings.setReasoningEffort(effort, for: http) }
+        if case .subscription(let model) = choice { settings.setReasoningEffort(effort, for: model) }
         updateReasoningMenu()
     }
 
-    private var currentChatModel: ChatModel {
-        settings.model.chatModel(kimiEndpoint: settings.kimiEndpoint, codingModel: settings.kimiCodingModel)
-    }
-
     private func updateReasoningMenu() {
-        let model = currentChatModel
-        let available = model.availableReasoningEfforts
-        let selected = settings.reasoningEffort(for: model)
+        let choice = currentMenuModel
+        let available: [ReasoningEffort]
+        let selected: ReasoningEffort?
+        if case .subscription(let model) = choice {
+            available = model.availableReasoningEfforts
+            selected = settings.reasoningEffort(for: model)
+            credentialsItem.title = "检查订阅登录…"
+        } else if let model = choice.chatModel {
+            available = model.availableReasoningEfforts
+            selected = settings.reasoningEffort(for: model)
+            credentialsItem.title = "设置当前模型的 API 密钥…"
+        } else {
+            return
+        }
         let summary = selected?.menuTitle ?? "固定开启"
         currentModelItem.title = "\(currentModelTitle) · 推理 \(summary)"
         fixedReasoningItem.isHidden = !available.isEmpty
@@ -168,9 +189,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var currentMenuModel: MenuModelChoice {
-        guard settings.model == .kimi else { return .deepSeek }
-        let endpoint = settings.kimiEndpoint
-        return endpoint == .codingPlanChina ? .kimiCodingPlan(settings.kimiCodingModel) : .kimiOpenPlatform(endpoint)
+        switch settings.model {
+        case .deepSeek: return .deepSeek
+        case .kimi:
+            let endpoint = settings.kimiEndpoint
+            return endpoint == .codingPlanChina ? .kimiCodingPlan(settings.kimiCodingModel) : .kimiOpenPlatform(endpoint)
+        case .codex: return .subscription(settings.subscriptionModel(for: .codex))
+        case .claude: return .subscription(settings.subscriptionModel(for: .claude))
+        }
     }
 
     private func updateModelMenuChecks() {
@@ -182,7 +208,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var currentModelTitle: String {
         let choice = currentMenuModel
-        return choice == .deepSeek ? choice.title : "Kimi \(choice.title)"
+        switch choice {
+        case .kimiOpenPlatform, .kimiCodingPlan: return "Kimi \(choice.title)"
+        case .deepSeek, .subscription: return choice.title
+        }
     }
 
     private func updateModelIcon() {
@@ -269,7 +298,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitor.cancelOffer()
         clipboardRequest?.cancel()
         clipboardRequest = nil
-        let model = settings.model
+        let model = currentMenuModel
         switch candidate {
         case .text(let text): present(text, model: model, startedAt: startedAt)
         case .copy(let source):
@@ -285,28 +314,56 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func present(_ text: String, model: ModelChoice, startedAt: DispatchTime) {
-        let endpoint = settings.kimiEndpoint
-        let chatModel = model.chatModel(kimiEndpoint: endpoint, codingModel: settings.kimiCodingModel)
-        let effort = settings.reasoningEffort(for: chatModel)
-        window.present(text, startedAt: startedAt, onFirstDisplay: { [usageStore] duration in
-            usageStore.recordFirstDisplay(for: chatModel, durationNanoseconds: duration)
-        }) { [settings, usageStore] in
-            guard let key = try settings.key(for: model, kimiEndpoint: endpoint) else { throw MissingKey(model: model) }
-            return ChatCompletionsProvider(model: chatModel, apiKey: key, reasoningEffort: effort, recordUsage: { sample in
-                await usageStore.record(sample)
-            })
+    private func present(_ text: String, model choice: MenuModelChoice, startedAt: DispatchTime) {
+        let recordUsage: @Sendable (APIUsageSample) async -> Void = { [usageStore] sample in
+            await usageStore.record(sample)
         }
+        let host: String
+        let modelID: String
+        let provider: () throws -> any TranslationProvider
+        if case .subscription(let model) = choice {
+            host = model.service.usageID
+            modelID = model.rawValue
+            let effort = settings.reasoningEffort(for: model)
+            provider = { SubscriptionTranslationProvider(model: model, reasoningEffort: effort, recordUsage: recordUsage) }
+        } else if let model = choice.chatModel {
+            host = model.apiHost
+            modelID = model.id
+            let brand: ModelChoice = choice == .deepSeek ? .deepSeek : .kimi
+            let endpoint = choice.kimiEndpoint ?? settings.kimiEndpoint
+            let effort = settings.reasoningEffort(for: model)
+            provider = { [settings] in
+                guard let key = try settings.key(for: brand, kimiEndpoint: endpoint) else { throw MissingKey(model: brand) }
+                return ChatCompletionsProvider(model: model, apiKey: key, reasoningEffort: effort, recordUsage: recordUsage)
+            }
+        } else {
+            return
+        }
+        window.present(text, startedAt: startedAt, onFirstDisplay: { [usageStore] duration in
+            usageStore.recordFirstDisplay(apiHost: host, modelID: modelID, durationNanoseconds: duration)
+        }, provider: provider)
     }
 
     @objc private func showUsageStatistics() {
         usageWindow.show()
     }
 
-    @objc private func configureKey() {
+    @objc private func configureCredentials() {
+        let choice = currentMenuModel
+        if case .subscription(let model) = choice {
+            Task { [weak self] in
+                do {
+                    try await model.service.checkLogin()
+                    self?.showMessage("已检测到\(model.service.title)登录。")
+                } catch {
+                    self?.showMessage(error.localizedDescription)
+                }
+            }
+            return
+        }
+        guard let chatModel = choice.chatModel else { return }
         let model = settings.model
-        let endpoint = settings.kimiEndpoint
-        let chatModel = model.chatModel(kimiEndpoint: endpoint, codingModel: settings.kimiCodingModel)
+        let endpoint = choice.kimiEndpoint ?? settings.kimiEndpoint
         let effort = settings.reasoningEffort(for: chatModel)
         let storedKey: String?
         do { storedKey = try settings.key(for: model, kimiEndpoint: endpoint) }
@@ -392,12 +449,31 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case deepSeek
         case kimiOpenPlatform(KimiAPIEndpoint)
         case kimiCodingPlan(KimiCodingModel)
+        case subscription(SubscriptionModel)
 
         var title: String {
             switch self {
             case .deepSeek: ModelChoice.deepSeek.title
             case .kimiOpenPlatform(let endpoint): "K3.1 Pro（\(endpoint.title)）"
             case .kimiCodingPlan(let model): model.title
+            case .subscription(let model): model.title
+            }
+        }
+
+        var kimiEndpoint: KimiAPIEndpoint? {
+            switch self {
+            case .kimiOpenPlatform(let endpoint): endpoint
+            case .kimiCodingPlan: .codingPlanChina
+            default: nil
+            }
+        }
+
+        var chatModel: ChatModel? {
+            switch self {
+            case .deepSeek: .deepSeekFlash
+            case .kimiOpenPlatform(let endpoint): .kimiPro(mainland: endpoint == .openPlatformChina)
+            case .kimiCodingPlan(let model): .kimiCodingPlanChina(model)
+            case .subscription: nil
             }
         }
     }
@@ -412,7 +488,9 @@ private extension ReasoningEffort {
         switch self {
         case .off: "关闭"
         case .low: "低"
+        case .medium: "中"
         case .high: "高"
+        case .xhigh: "极高"
         case .max: "最高"
         }
     }

@@ -123,6 +123,38 @@ func codingPlanDisablesReasoningOnlyWhenTheModelStaysSelected(_ model: KimiCodin
     #expect(samples.allSatisfy { $0.apiHost == "test.example" && $0.modelID == "sample" })
 }
 
+@Test func streamedRowsAreReportedBeforeFinalUsage() async throws {
+    let usage = UsageSamples()
+    let rows = try TranslationText.segments(in: "One\nTwo\nThree")
+    let output = StreamRows()
+    let endpoint = try #require(URL(string: "https://test.example/stream-usage"))
+    let provider = ChatCompletionsProvider(model: ChatModel(endpoint: endpoint, id: "sample"),
+                                           apiKey: "test-value", session: stubSession(), recordUsage: { sample in
+                                               await usage.append(sample)
+                                           })
+    try await provider.translateProgressively(rows) { row in
+        #expect(await usage.samples.isEmpty)
+        await output.append(row)
+    }
+    #expect(await output.rows.map(\.text) == ["一。", "二。", "三。"])
+    #expect(await usage.samples.map(\.tokens) == [87])
+}
+
+@Test func incrementalParserKeepsCompleteRowsAcrossEscapesAndTruncation() throws {
+    let segments = try TranslationText.segments(in: "One\nTwo")
+    var stream = TranslationOutputStream(segments: segments)
+    #expect(try stream.append("```json\n{\"translations\":[{\"id\":0,\"text\":\"完整").isEmpty)
+    #expect(try stream.append(#"{\"例\"}。"},{"id":1,"text":"未完"#) == [TranslationSegment(id: 0, text: "完整{\"例\"}。")])
+    #expect(throws: TranslationError.invalidResponse) { try stream.finish() }
+    #expect(try stream.append("。\"}]}\n```") == [TranslationSegment(id: 1, text: "未完。")])
+    #expect(try stream.finish().isEmpty)
+}
+
+private actor StreamRows {
+    private(set) var rows: [TranslationSegment] = []
+    func append(_ row: TranslationSegment) { rows.append(row) }
+}
+
 private actor UsageSamples {
     private(set) var samples: [APIUsageSample] = []
     func append(_ sample: APIUsageSample) { samples.append(sample) }
@@ -142,6 +174,10 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         do {
             let url = try #require(request.url)
+            if url.path == "/stream-usage" {
+                try respondWithStream(url)
+                return
+            }
             if url.path == "/network-failure" {
                 client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
                 return
@@ -179,6 +215,24 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
         } catch {
             client?.urlProtocol(self, didFailWithError: error)
         }
+    }
+
+    private func respondWithStream(_ url: URL) throws {
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                                   headerFields: ["Content-Type": "text/event-stream"]))
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        let fragments = [#"{"translations":[{"id":0,"text":"一。"},"#,
+                         #"{"id":1,"text":"二。"},"#,
+                         #"{"id":2,"text":"三。"}]}"#]
+        for fragment in fragments {
+            let chunk: [String: Any] = ["choices": [["delta": ["content": fragment]]]]
+            let event = try JSONSerialization.data(withJSONObject: chunk)
+            let line = "data: \(String(decoding: event, as: UTF8.self))\n\n"
+            client?.urlProtocol(self, didLoad: Data(line.utf8))
+        }
+        let tail = "data: {\"choices\":[{\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":87}}\n\ndata: [DONE]\n\n"
+        client?.urlProtocol(self, didLoad: Data(tail.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 
     private func validateRequest(_ url: URL) throws {

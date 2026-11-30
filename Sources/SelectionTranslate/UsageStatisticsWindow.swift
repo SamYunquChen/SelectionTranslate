@@ -37,8 +37,8 @@ final class UsageStatisticsStore: ObservableObject {
         }
     }
 
-    func recordFirstDisplay(for model: ChatModel, durationNanoseconds: UInt64) {
-        statistics.recordFirstDisplay(apiHost: model.apiHost, modelID: model.id, durationNanoseconds: durationNanoseconds)
+    func recordFirstDisplay(apiHost: String, modelID: String, durationNanoseconds: UInt64) {
+        statistics.recordFirstDisplay(apiHost: apiHost, modelID: modelID, durationNanoseconds: durationNanoseconds)
         save()
     }
 
@@ -88,7 +88,9 @@ private struct UsageStatisticsView: View {
         "api.deepseek.com": "DeepSeek",
         "api.moonshot.cn": "Kimi 开放平台（中国大陆）",
         "api.moonshot.ai": "Kimi 开放平台（国际）",
-        "api.kimi.com": "Kimi Coding Plan（中国大陆）"
+        "api.kimi.com": "Kimi Coding Plan（中国大陆）",
+        SubscriptionService.codex.usageID: SubscriptionService.codex.title,
+        SubscriptionService.claude.usageID: SubscriptionService.claude.title
     ]
 
     var body: some View {
@@ -101,12 +103,12 @@ private struct UsageStatisticsView: View {
                 }
                 apiTable
                 if store.statistics.models.isEmpty {
-                    Text("还没有 API 调用记录。").foregroundStyle(.secondary)
+                    Text("还没有模型调用记录。").foregroundStyle(.secondary)
                 } else {
                     modelTable
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("token 按 API 请求累计，含「测试 API」。")
+                    Text("token 按各服务报告的用量累计，含「测试 API」。")
                     Text("耗时从触发翻译到首段译文显示，每次翻译只计一次。")
                     let missing = store.statistics.requestsWithoutUsage
                     if missing > 0 {
@@ -128,10 +130,10 @@ private struct UsageStatisticsView: View {
         let totals = Dictionary(uniqueKeysWithValues: store.statistics.apis.map { ($0.apiHost, $0.totalTokens) })
         let hosts = Set(Self.apiTitles.keys).union(totals.keys).sorted { apiTitle($0) < apiTitle($1) }
         return VStack(alignment: .leading, spacing: 10) {
-            Text("各 API 用量").font(.headline)
+            Text("各服务用量").font(.headline)
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 9) {
                 GridRow {
-                    Text("API")
+                    Text("服务")
                     Text("token").gridColumnAlignment(.trailing)
                 }
                 .font(.caption).foregroundStyle(.secondary)
@@ -151,7 +153,7 @@ private struct UsageStatisticsView: View {
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 9) {
                 GridRow {
                     Text("模型")
-                    Text("API")
+                    Text("服务")
                     Text("翻译次数").gridColumnAlignment(.trailing)
                     Text("平均耗时").gridColumnAlignment(.trailing)
                 }
@@ -176,7 +178,7 @@ private struct UsageStatisticsView: View {
         switch id {
         case ChatModel.deepSeekFlash.id: ModelChoice.deepSeek.title
         case "kimi-k3.1-pro": "K3.1 Pro"
-        default: KimiCodingModel(rawValue: id)?.title ?? id
+        default: SubscriptionModel(rawValue: id)?.title ?? KimiCodingModel(rawValue: id)?.title ?? id
         }
     }
 }

@@ -10,7 +10,7 @@ final class SelectionMonitor {
     }
 
     var onOffer: ((Candidate, CGPoint) -> Void)?
-    var onTranslate: ((Candidate) -> Void)?
+    var onTranslate: ((Candidate, DispatchTime) -> Void)?
     var onDismiss: (() -> Void)?
     var onShortcutUnavailable: (() -> Void)?
 
@@ -123,6 +123,7 @@ final class SelectionMonitor {
     }
 
     private func translateSelection() {
+        let startedAt = DispatchTime.now()
         cancelOffer()
         guard let source = frontmostSource() else { return }
         pendingProbe = Task { [weak self, reader] in
@@ -132,8 +133,8 @@ final class SelectionMonitor {
             let result = await reader.read(source)
             guard !Task.isCancelled, self.frontmostSource()?.pid == source.pid else { return }
             switch result {
-            case .text(let selection): self.onTranslate?(.text(selection.text))
-            case .empty where !IsSecureEventInputEnabled(): self.onTranslate?(.copy(source))
+            case .text(let selection): self.onTranslate?(.text(selection.text), startedAt)
+            case .empty where !IsSecureEventInputEnabled(): self.onTranslate?(.copy(source), startedAt)
             case .empty: self.onShortcutUnavailable?()
             case .blocked: self.onShortcutUnavailable?()
             }

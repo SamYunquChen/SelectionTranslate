@@ -18,7 +18,7 @@ macOS 菜单栏英译中工具。选中英文后点击浮出的「翻译」，�
 - 菜单栏的「推理程度」按模型记住选择，灰色表示该模型无法使用此档。Kimi 的可调模型默认选「低」，K2.7 Code Highspeed 由服务端固定开启。Coding Plan 的 K3 和 K3 256K 在关闭推理时会切换到 K2.8 Preview，因此这两个模型的「关闭」显示为灰色。
 - 同一 Coding Plan 接口的六个模型共用一把密钥。两个开放平台端点各自保存密钥。升级时，原先保存的 Kimi 密钥继续用于原先选中的接口。
 - 密钥保存在 macOS 钥匙串，窗口大小和模型偏好保存在系统偏好设置。选中文本只保留在内存里，点翻译或使用翻译快捷键后才把待译文字交给当前模型。应用不保存翻译历史。
-- 状态栏的「使用统计」显示本机从启用统计起收到的累计 token、各 API 用量，以及各 API 下模型的单次平均耗时。耗时从发起请求到收到完整响应，按成功请求取平均并四舍五入到毫秒。每个分批请求和「测试 API」单独计入。服务端缺少 token 用量回报的请求会注明。统计存储于 `~/Library/Application Support/SelectionTranslate/usage.json`。
+- 状态栏的「使用统计」显示累计 token、各 API 的 token 用量，以及各 API 下模型从触发翻译到首段译文显示的平均耗时，四舍五入到毫秒。长文分批只记一次耗时。「测试 API」及各分批请求的 token 分别计入用量，缺少用量回报的请求会注明。升级后保留累计 token，以新口径开始累计耗时。统计存储于 `~/Library/Application Support/SelectionTranslate/usage.json`。
 
 新增后端可以实现 `TranslationProvider`。兼容 Chat Completions 且支持 JSON 对象输出的 API，可以复用 `ChatCompletionsProvider`，再在 `ModelChoice` 里注册其菜单名称和图标字母。返回结果按片段 ID 校验，缺少或重复片段时会提示重试。
 

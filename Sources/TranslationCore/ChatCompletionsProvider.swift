@@ -11,6 +11,7 @@ public struct ChatModel: Sendable {
     public let endpoint: URL
     public let id: String
     public let options: Options
+    public var apiHost: String { endpoint.host ?? "unknown" }
 
     public init(endpoint: URL, id: String, options: Options = .jsonObject) {
         self.endpoint = endpoint
@@ -54,26 +55,19 @@ public struct ChatCompletionsProvider: TranslationProvider {
     public func translate(_ segments: [TranslationSegment]) async throws -> [Int: String] {
         guard !segments.isEmpty else { return [:] }
         let request = try makeRequest(segments)
-        let apiHost = model.endpoint.host ?? "unknown"
-        let started = DispatchTime.now().uptimeNanoseconds
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request, delegate: Self.redirects)
         } catch {
-            await recordUsage?(APIUsageSample(apiHost: apiHost, modelID: model.id,
-                                             tokens: nil, successfulDurationNanoseconds: nil))
+            await recordUsage?(APIUsageSample(apiHost: model.apiHost, modelID: model.id, tokens: nil))
             throw error
         }
-        let duration = DispatchTime.now().uptimeNanoseconds - started
-        let result = Result { try decodeTranslation(data, response: response, segments: segments) }
         if let recordUsage {
             let tokenCount = (try? JSONDecoder().decode(UsageEnvelope.self, from: data))?.usage?.tokenCount
-            let success = (try? result.get()) != nil
-            await recordUsage(APIUsageSample(apiHost: apiHost, modelID: model.id, tokens: tokenCount,
-                                             successfulDurationNanoseconds: success ? duration : nil))
+            await recordUsage(APIUsageSample(apiHost: model.apiHost, modelID: model.id, tokens: tokenCount))
         }
-        return try result.get()
+        return try decodeTranslation(data, response: response, segments: segments)
     }
 
     private func decodeTranslation(_ data: Data, response: URLResponse, segments: [TranslationSegment]) throws -> [Int: String] {

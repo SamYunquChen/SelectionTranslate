@@ -5,7 +5,7 @@ final class SelectionButton {
     private let panel: NSPanel
     private var timeout: Task<Void, Never>?
     private var candidate: SelectionMonitor.Candidate?
-    var onTranslate: ((SelectionMonitor.Candidate) -> Void)?
+    var onTranslate: ((SelectionMonitor.Candidate, DispatchTime) -> Void)?
 
     init() {
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 88, height: 36),
@@ -27,7 +27,7 @@ final class SelectionButton {
         content.layer?.borderColor = NSColor.separatorColor.cgColor
         panel.contentView = content
 
-        let button = OfferButton(title: "", target: self, action: #selector(translate))
+        let button = OfferButton(title: "", target: self, action: #selector(translate(_:)))
         button.isBordered = false
         button.setAccessibilityLabel("翻译选中文字")
         button.toolTip = "翻译选中文字"
@@ -94,14 +94,23 @@ final class SelectionButton {
         if panel.isVisible { panel.orderOut(nil) }
     }
 
-    @objc private func translate() {
+    @objc private func translate(_ button: OfferButton) {
+        let startedAt = button.pressedAt ?? .now()
         guard let candidate else { return }
         hide()
-        onTranslate?(candidate)
+        onTranslate?(candidate, startedAt)
     }
 }
 
 private final class OfferButton: NSButton {
+    private(set) var pressedAt: DispatchTime?
+
+    override func mouseDown(with event: NSEvent) {
+        pressedAt = .now()
+        defer { pressedAt = nil }
+        super.mouseDown(with: event)
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func hitTest(_ point: NSPoint) -> NSView? {

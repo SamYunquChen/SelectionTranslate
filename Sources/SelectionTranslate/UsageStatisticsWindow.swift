@@ -28,14 +28,21 @@ final class UsageStatisticsStore: ObservableObject {
         await withCheckedContinuation { continuation in
             // The API test can complete while the key dialog is running a modal loop.
             RunLoop.main.perform(inModes: [.default, .modalPanel, .eventTracking]) {
-                MainActor.assumeIsolated { self.append(sample) }
+                MainActor.assumeIsolated {
+                    self.statistics.record(sample)
+                    self.save()
+                }
                 continuation.resume()
             }
         }
     }
 
-    private func append(_ sample: APIUsageSample) {
-        statistics.record(sample)
+    func recordFirstDisplay(for model: ChatModel, durationNanoseconds: UInt64) {
+        statistics.recordFirstDisplay(apiHost: model.apiHost, modelID: model.id, durationNanoseconds: durationNanoseconds)
+        save()
+    }
+
+    private func save() {
         guard mayWrite else { return }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -96,7 +103,8 @@ private struct UsageStatisticsView: View {
                     modelTable
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("从启用统计起累计，含「测试 API」。平均耗时按成功请求计算。")
+                    Text("token 按 API 请求累计，含「测试 API」。")
+                    Text("耗时从触发翻译到首段译文显示，每次翻译只计一次。")
                     let missing = store.statistics.requestsWithoutUsage
                     if missing > 0 {
                         Text("\(missing.formatted()) 次请求缺少 token 用量回报。")
@@ -136,12 +144,12 @@ private struct UsageStatisticsView: View {
 
     private var modelTable: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("模型单次平均耗时").font(.headline)
+            Text("模型平均首段译文耗时").font(.headline)
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 9) {
                 GridRow {
                     Text("模型")
                     Text("API")
-                    Text("成功请求").gridColumnAlignment(.trailing)
+                    Text("翻译次数").gridColumnAlignment(.trailing)
                     Text("平均耗时").gridColumnAlignment(.trailing)
                 }
                 .font(.caption).foregroundStyle(.secondary)
@@ -149,8 +157,8 @@ private struct UsageStatisticsView: View {
                     GridRow {
                         Text(modelTitle(model.modelID))
                         Text(apiTitle(model.apiHost)).foregroundStyle(.secondary)
-                        Text(model.successfulRequests.formatted()).monospacedDigit()
-                        Text(model.averageMilliseconds.map { "\($0.formatted()) ms" } ?? "—").monospacedDigit()
+                        Text(model.displayedTranslations.formatted()).monospacedDigit()
+                        Text(model.averageFirstDisplayMilliseconds.map { "\($0.formatted()) ms" } ?? "—").monospacedDigit()
                     }
                 }
             }

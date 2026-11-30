@@ -98,7 +98,7 @@ func codingPlanDisablesReasoningOnlyWhenTheModelStaysSelected(_ model: KimiCodin
     await #expect(throws: TranslationError.httpStatus(401)) { try await provider.translate(rows) }
 }
 
-@Test func usageReportingPreservesTokenCountsAndExcludesFailuresFromLatency() async throws {
+@Test func usageReportingPreservesAvailableTokenCountsAcrossOutcomes() async throws {
     let recorder = UsageSamples()
     let rows = try TranslationText.segments(in: "A short sentence.\nAnother paragraph.")
     for path in ["usage-total", "usage-sum", "usage-truncated", "auth", "network-failure"] {
@@ -120,7 +120,6 @@ func codingPlanDisablesReasoningOnlyWhenTheModelStaysSelected(_ model: KimiCodin
     }
     let samples = await recorder.samples
     #expect(samples.map(\.tokens) == [120, 90, 45, nil, nil])
-    #expect(samples.map { $0.successfulDurationNanoseconds != nil } == [true, true, false, false, false])
     #expect(samples.allSatisfy { $0.apiHost == "test.example" && $0.modelID == "sample" })
 }
 

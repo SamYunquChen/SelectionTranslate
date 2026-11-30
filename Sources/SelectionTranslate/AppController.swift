@@ -31,9 +31,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         configureMenu()
         monitor.onOffer = { [weak self] candidate, point in self?.offer.show(candidate, near: point) }
         monitor.onDismiss = { [weak self] in self?.offer.hide() }
-        monitor.onTranslate = { [weak self] candidate in self?.translate(candidate) }
+        monitor.onTranslate = { [weak self] candidate, startedAt in self?.translate(candidate, startedAt: startedAt) }
         monitor.onShortcutUnavailable = { [weak self] in self?.showMessage("没有可翻译的英文选区。") }
-        offer.onTranslate = { [weak self] candidate in self?.translate(candidate) }
+        offer.onTranslate = { [weak self] candidate, startedAt in self?.translate(candidate, startedAt: startedAt) }
         updateMonitoring()
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateMonitoring() }
@@ -257,26 +257,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func translateClipboard() {
+        let startedAt = DispatchTime.now()
         if let text = NSPasteboard.general.string(forType: .string), TranslationText.hasEnglishLetters(text) {
-            translate(.text(text))
+            translate(.text(text), startedAt: startedAt)
         } else {
             showMessage("剪贴板里没有可翻译的英文。")
         }
     }
 
-    private func translate(_ candidate: SelectionMonitor.Candidate) {
+    private func translate(_ candidate: SelectionMonitor.Candidate, startedAt: DispatchTime) {
         monitor.cancelOffer()
         clipboardRequest?.cancel()
         clipboardRequest = nil
         let model = settings.model
         switch candidate {
-        case .text(let text): present(text, model: model)
+        case .text(let text): present(text, model: model, startedAt: startedAt)
         case .copy(let source):
             clipboardRequest = Task { [weak self] in
                 guard let self else { return }
                 do {
                     let text = try await self.clipboard.capture(from: source)
-                    if !Task.isCancelled { self.present(text, model: model) }
+                    if !Task.isCancelled { self.present(text, model: model, startedAt: startedAt) }
                 } catch {
                     if !Task.isCancelled { self.showMessage(error.localizedDescription) }
                 }
@@ -284,11 +285,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func present(_ text: String, model: ModelChoice) {
+    private func present(_ text: String, model: ModelChoice, startedAt: DispatchTime) {
         let endpoint = settings.kimiEndpoint
         let chatModel = model.chatModel(kimiEndpoint: endpoint, codingModel: settings.kimiCodingModel)
         let effort = settings.reasoningEffort(for: chatModel)
-        window.present(text) { [settings, usageStore] in
+        window.present(text, startedAt: startedAt, onFirstDisplay: { [usageStore] duration in
+            usageStore.recordFirstDisplay(for: chatModel, durationNanoseconds: duration)
+        }) { [settings, usageStore] in
             guard let key = try settings.key(for: model, kimiEndpoint: endpoint) else { throw MissingKey(model: model) }
             return ChatCompletionsProvider(model: chatModel, apiKey: key, reasoningEffort: effort, recordUsage: { sample in
                 await usageStore.record(sample)

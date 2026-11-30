@@ -10,6 +10,7 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
     private let defaults = UserDefaults.standard
     private var work: Task<Void, Never>?
     private var providerFactory: (() throws -> any TranslationProvider)?
+    private var firstDisplay: (startedAt: DispatchTime, record: (UInt64) -> Void)?
     private var clickMonitors: [Any] = []
 
     override init() {
@@ -25,15 +26,18 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         let host = NSHostingController(rootView: ComparisonView(
             document: document,
             onCancel: { [weak self] in self?.cancel() },
-            onRetry: { [weak self] in self?.translatePending() }
+            onRetry: { [weak self] in self?.retry() },
+            onTranslationShown: { [weak self] documentID in self?.translationDidAppear(in: documentID) }
         ))
         host.sizingOptions = []
         panel.contentViewController = host
     }
 
-    func present(_ text: String, provider: @escaping () throws -> any TranslationProvider) {
+    func present(_ text: String, startedAt: DispatchTime, onFirstDisplay: @escaping (UInt64) -> Void,
+                 provider: @escaping () throws -> any TranslationProvider) {
         work?.cancel()
         providerFactory = provider
+        firstDisplay = (startedAt, onFirstDisplay)
         document.rows = []
         document.documentID = UUID()
 
@@ -77,6 +81,7 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         work?.cancel()
         work = nil
         providerFactory = nil
+        firstDisplay = nil
         document.rows = []
     }
 
@@ -147,6 +152,20 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         work?.cancel()
         document.phase = .cancelled
     }
+
+    private func retry() {
+        if let firstDisplay {
+            self.firstDisplay = (.now(), firstDisplay.record)
+        }
+        translatePending()
+    }
+
+    private func translationDidAppear(in documentID: UUID) {
+        guard documentID == document.documentID, panel.isVisible, let firstDisplay else { return }
+        self.firstDisplay = nil
+        let elapsed = DispatchTime.now().uptimeNanoseconds - firstDisplay.startedAt.uptimeNanoseconds
+        Task { firstDisplay.record(elapsed) }
+    }
 }
 
 @MainActor
@@ -173,8 +192,10 @@ private struct ComparisonView: View {
     @ObservedObject var document: TranslationDocument
     let onCancel: () -> Void
     let onRetry: () -> Void
+    let onTranslationShown: (UUID) -> Void
 
     var body: some View {
+        let documentID = document.documentID
         VStack(spacing: 0) {
             ScrollViewReader { scroll in
                 ScrollView {
@@ -184,7 +205,11 @@ private struct ComparisonView: View {
                             ForEach(document.rows) { row in
                                 HStack(alignment: .top, spacing: 0) {
                                     cell(row.segment.text)
-                                    cell(row.translation ?? "")
+                                    if let translation = row.translation, !translation.isEmpty {
+                                        cell(translation).onAppear { onTranslationShown(documentID) }
+                                    } else {
+                                        cell("")
+                                    }
                                 }
                             }
                         } header: {
@@ -192,8 +217,8 @@ private struct ComparisonView: View {
                         }
                     }
                 }
-                .id(document.documentID)
-                .onChange(of: document.documentID) { _ in scroll.scrollTo("documentTop", anchor: .top) }
+                .id(documentID)
+                .onChange(of: documentID) { _ in scroll.scrollTo("documentTop", anchor: .top) }
                 .background(Color(nsColor: .textBackgroundColor))
             }
             statusBar

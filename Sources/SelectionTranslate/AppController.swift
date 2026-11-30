@@ -177,20 +177,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let alert = NSAlert()
         alert.messageText = model.title
         alert.informativeText = existing ? "已保存密钥。输入新值可以替换密钥。" : "输入 API 密钥。密钥存入 macOS 钥匙串。"
-        let field = NSSecureTextField()
+        let fieldWidth: CGFloat = 268
+        let fieldHeight: CGFloat = 26
+        let regionHeight: CGFloat = model == .kimi ? 36 : 0
+        // NSAlert sizes its accessory from its frame before the alert is shown.
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: fieldHeight + regionHeight))
+        let field = APIKeyField(frame: NSRect(x: 0, y: regionHeight, width: fieldWidth, height: fieldHeight))
         field.placeholderString = existing ? "输入新密钥" : "API 密钥"
-        let accessory = NSStackView()
-        accessory.orientation = .vertical
-        accessory.alignment = .leading
-        accessory.spacing = 10
-        accessory.addArrangedSubview(field)
-        field.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        field.setAccessibilityLabel("API 密钥")
+        field.autoresizingMask = [.width]
+        accessory.addSubview(field)
 
-        let regions = NSPopUpButton()
+        let regions: NSPopUpButton?
         if model == .kimi {
-            regions.addItems(withTitles: ["中国大陆 API", "国际 API"])
-            regions.selectItem(at: settings.kimiMainland ? 0 : 1)
-            accessory.addArrangedSubview(regions)
+            let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: 26))
+            popup.addItems(withTitles: ["中国大陆 API", "国际 API"])
+            popup.selectItem(at: settings.kimiMainland ? 0 : 1)
+            popup.autoresizingMask = [.width]
+            accessory.addSubview(popup)
+            regions = popup
+        } else {
+            regions = nil
         }
         alert.accessoryView = accessory
         alert.addButton(withTitle: "保存")
@@ -210,7 +217,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     try settings.setKey(key, for: model)
                 }
-                if model == .kimi { settings.kimiMainland = regions.indexOfSelectedItem == 0 }
+                if let regions { settings.kimiMainland = regions.indexOfSelectedItem == 0 }
             case .alertThirdButtonReturn where existing:
                 try settings.removeKey(for: model)
             default:
@@ -237,5 +244,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private struct MissingKey: LocalizedError {
         let model: ModelChoice
         var errorDescription: String? { "请从菜单栏为 \(model.title) 设置 API 密钥。" }
+    }
+}
+
+private final class APIKeyField: NSSecureTextField {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard modifiers == .command, let editor = currentEditor() else {
+            return super.performKeyEquivalent(with: event)
+        }
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "v":
+            editor.paste(nil)
+            return true
+        case "a":
+            editor.selectAll(nil)
+            return true
+        default:
+            return super.performKeyEquivalent(with: event)
+        }
     }
 }

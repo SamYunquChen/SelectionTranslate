@@ -1,0 +1,24 @@
+# 划词翻译 · SelectionTranslate
+
+macOS 菜单栏英译中工具。选中英文后点击浮出的「翻译」，在同一个窗口逐段对照英文和简体中文。窗口可以移动和缩放，记住上次调整后的大小，两列共用一个滚动区。菜单栏圆角方框里的 **D** 和 **K** 分别表示当前使用 DeepSeek 或 Kimi。
+
+## 安装和使用
+
+1. 在 macOS 13 或更新版本上安装 Command Line Tools 或 Xcode。在项目目录执行 `./Scripts/build-app.sh`，把 `build/SelectionTranslate.app` 拖到「应用程序」文件夹并打开。构建产物默认使用本地临时签名。
+2. 从菜单栏里选择模型，再点「设置当前模型的 API 密钥…」。DeepSeek 密钥来自 [DeepSeek 开放平台](https://platform.deepseek.com/)。Kimi 密钥可来自[中国大陆开放平台](https://platform.kimi.com/)或[国际开放平台](https://platform.kimi.ai/)，地区须与密钥一致，默认使用中国大陆 API。
+3. 从菜单栏选择「开启辅助功能权限…」，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 SelectionTranslate。回到原应用拖选或双击选中英文，再点「翻译」。键盘用 Shift 加方向键扩展选区时也会尝试显示按钮。
+4. 如需随 macOS 登录启动，在菜单栏勾选「登录时自动启动」。
+
+在应用没有暴露可读选区时，可以按 **⌥⇧T** 读取当前选区，也可以先自己复制文字，再点菜单栏「翻译剪贴板」。普通可访问文本走 macOS 辅助功能。对 Safari 和 Chromium 系应用补查网页选区，对微信、终端、预览和 WPS 等应用的部分拖选尝试提供复制入口。需要模拟复制时，只有点翻译按钮或按快捷键才触发，并尽量原样恢复剪贴板。应用、文档和版本的实现会影响选区读取，例如图片中的英文需要先复制成文本。
+
+## 模型与数据
+
+- [DeepSeek V4.1 Flash](https://api-docs.deepseek.com/quick_start/pricing/) 使用 `deepseek-flash`，关闭思考。
+- [Kimi K3.1 Pro](https://platform.kimi.com/docs/guide/kimi-k3-1-pro-quickstart) 使用 `kimi-k3.1-pro`，采用 `low` 推理强度。
+- 密钥保存在 macOS 钥匙串，窗口大小和模型偏好保存在系统偏好设置。选中文本只保留在内存里，点翻译或使用翻译快捷键后才把待译文字交给当前模型。应用不保存翻译历史。
+
+新增后端可以实现 `TranslationProvider`。兼容 Chat Completions 且支持 JSON 对象输出的 API，可以复用 `ChatCompletionsProvider`，再在 `ModelChoice` 里注册其菜单名称和图标字母。返回结果按片段 ID 校验，缺少或重复片段时会提示重试。
+
+## 开发验证
+
+使用支持 Swift Testing 的 Swift 工具链执行 `swift test --disable-xctest`。测试以模拟 HTTP 响应覆盖两个模型的请求格式、分段、译文对齐和失败处理，无需 API 密钥。

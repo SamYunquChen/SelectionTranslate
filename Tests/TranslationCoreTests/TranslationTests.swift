@@ -1,0 +1,132 @@
+import Foundation
+import Testing
+@testable import TranslationCore
+
+@Test func batchKeepsStableIDsAndGraphemes() throws {
+    let word = "paragraph 👩🏽‍💻"
+    let longLine = Array(repeating: word, count: 300).joined(separator: " ")
+    let rows = try TranslationText.segments(in: "First\r\n\r\n\(longLine)\rLast")
+    #expect(rows.first?.text == "First")
+    #expect(rows.last?.text == "Last")
+    #expect(rows.dropFirst().dropLast().map(\.text).joined(separator: " ") == longLine)
+    #expect(rows.map(\.id) == Array(rows.indices))
+    let batches = TranslationText.batches(rows)
+    #expect(batches.count > 1)
+    #expect(batches.flatMap { $0 } == rows)
+    #expect(batches.allSatisfy { $0.count <= 16 && $0.map { $0.text.utf8.count }.reduce(0, +) <= 4_800 })
+}
+
+@Test func oversizedSelectionIsReported() {
+    #expect(throws: TranslationError.selectionTooLong) {
+        try TranslationText.segments(in: String(repeating: "汉", count: 60_000))
+    }
+}
+
+@Test func deepSeekRequestUsesFlashAndMapsReorderedResults() async throws {
+    let provider = ChatCompletionsProvider(model: .deepSeekFlash, apiKey: "test-value", session: stubSession())
+    let rows = try TranslationText.segments(in: "A short sentence.\nAnother paragraph.")
+    let result = try await provider.translate(rows)
+    #expect(result == [0: "一个短句。", 1: "另一段。"])
+}
+
+@Test func kimiRequestUsesLowReasoningAndStructuredOutput() async throws {
+    let mainland = ChatModel.kimiPro(mainland: true)
+    #expect(mainland.endpoint.host == "api.moonshot.cn")
+    #expect(ChatModel.kimiPro(mainland: false).endpoint.host == "api.moonshot.ai")
+    let provider = ChatCompletionsProvider(model: mainland, apiKey: "test-value", session: stubSession())
+    let rows = try TranslationText.segments(in: "A short sentence.\nAnother paragraph.")
+    let result = try await provider.translate(rows)
+    #expect(result[1] == "另一段。")
+}
+
+@Test func rejectsMissingDuplicateAndTruncatedRows() async throws {
+    let rows = try TranslationText.segments(in: "One\nTwo")
+    for path in ["missing", "duplicate", "truncated"] {
+        let model = ChatModel(endpoint: try #require(URL(string: "https://test.example/\(path)")), id: "mock")
+        let provider = ChatCompletionsProvider(model: model, apiKey: "test-value", session: stubSession())
+        await #expect(throws: TranslationError.incompleteResponse) { try await provider.translate(rows) }
+    }
+}
+
+@Test func surfacesHTTPFailures() async throws {
+    let model = ChatModel(endpoint: try #require(URL(string: "https://test.example/auth")), id: "mock")
+    let provider = ChatCompletionsProvider(model: model, apiKey: "test-value", session: stubSession())
+    let rows = try TranslationText.segments(in: "Hello")
+    await #expect(throws: TranslationError.httpStatus(401)) { try await provider.translate(rows) }
+}
+
+private func stubSession() -> URLSession {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [CompletionStub.self]
+    return URLSession(configuration: config)
+}
+
+private final class CompletionStub: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        do {
+            let url = try #require(request.url)
+            let status = url.path == "/auth" ? 401 : 200
+            if status == 200 { try validateRequest(url) }
+            var output = [TranslationSegment(id: 1, text: "另一段。"), TranslationSegment(id: 0, text: "一个短句。")]
+            if url.path == "/missing" { output.removeLast() }
+            if url.path == "/duplicate" { output[1] = output[0] }
+            let entries = try JSONSerialization.jsonObject(with: JSONEncoder().encode(output))
+            let content = try JSONSerialization.data(withJSONObject: ["translations": entries])
+            let response = try JSONSerialization.data(withJSONObject: ["choices": [[
+                "finish_reason": url.path == "/truncated" ? "length" : "stop",
+                "message": ["content": String(decoding: content, as: UTF8.self), "reasoning_content": "ignored"]
+            ]]])
+            let http = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil))
+            client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: response)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    private func validateRequest(_ url: URL) throws {
+        #expect(request.httpMethod == "POST")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-value")
+        let data: Data
+        if let body = request.httpBody {
+            data = body
+        } else {
+            let stream = try #require(request.httpBodyStream)
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4_096)
+            var body = Data()
+            while true {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                guard count > 0 else { break }
+                body.append(contentsOf: buffer.prefix(count))
+            }
+            data = body
+        }
+        let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let messages = try #require(fields["messages"] as? [[String: String]])
+        #expect(messages.map { $0["role"] } == ["system", "user"])
+        let source = try #require(messages.last?["content"])
+        let rows = try JSONDecoder().decode([TranslationSegment].self, from: Data(source.utf8))
+        #expect(rows.map(\.id) == [0, 1])
+        switch url.host {
+        case "api.deepseek.com":
+            #expect(url.path == "/chat/completions")
+            #expect(fields["model"] as? String == "deepseek-flash")
+            #expect((fields["thinking"] as? [String: String])?["type"] == "disabled")
+        case "api.moonshot.cn":
+            #expect(url.path == "/v1/chat/completions")
+            #expect(fields["model"] as? String == "kimi-k3.1-pro")
+            #expect(fields["reasoning_effort"] as? String == "low")
+            #expect((fields["response_format"] as? [String: Any])?["type"] as? String == "json_schema")
+            #expect(fields["thinking"] == nil)
+        default:
+            break
+        }
+    }
+}

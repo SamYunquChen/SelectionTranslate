@@ -10,6 +10,7 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
     private let defaults = UserDefaults.standard
     private var work: Task<Void, Never>?
     private var providerFactory: (() throws -> any TranslationProvider)?
+    private var clickMonitors: [Any] = []
 
     override init() {
         super.init()
@@ -58,6 +59,11 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         }
         if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
         panel.makeKeyAndOrderFront(nil)
+        monitorOutsideClicks()
+    }
+
+    func dismiss() {
+        if panel.isVisible { panel.close() }
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
@@ -66,10 +72,31 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        clickMonitors.forEach(NSEvent.removeMonitor)
+        clickMonitors.removeAll()
         work?.cancel()
         work = nil
         providerFactory = nil
         document.rows = []
+    }
+
+    private func monitorOutsideClicks() {
+        guard clickMonitors.isEmpty else { return }
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: clicks, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismiss() }
+        }) {
+            clickMonitors.append(monitor)
+        }
+        if let monitor = NSEvent.addLocalMonitorForEvents(matching: clicks, handler: { [weak self] event in
+            let windowNumber = event.windowNumber
+            MainActor.assumeIsolated {
+                if let self, windowNumber != self.panel.windowNumber { self.dismiss() }
+            }
+            return event
+        }) {
+            clickMonitors.append(monitor)
+        }
     }
 
     private func translatePending() {

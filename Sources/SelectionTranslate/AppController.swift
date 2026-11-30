@@ -66,6 +66,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        window.dismiss()
         monitor.cancelOffer()
         updateMonitoring()
         permissionItem.title = monitoring ? "辅助功能权限已开启" : "开启辅助功能权限…"

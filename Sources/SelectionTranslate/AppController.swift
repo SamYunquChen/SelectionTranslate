@@ -154,6 +154,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let model = currentChatModel
         let available = model.availableReasoningEfforts
         let selected = settings.reasoningEffort(for: model)
+        let summary = selected?.menuTitle ?? "固定开启"
+        currentModelItem.title = "\(currentModelTitle) · 推理 \(summary)"
         fixedReasoningItem.isHidden = !available.isEmpty
         for (effort, item) in reasoningItems {
             item.isEnabled = available.contains(effort)
@@ -169,7 +171,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateModelMenuChecks() {
         let selected = currentMenuModel
-        currentModelItem.title = currentModelTitle
         let brand = settings.model
         for (choice, item) in brandItems { item.state = choice == brand ? .on : .off }
         for (choice, item) in modelItems { item.state = choice == selected ? .on : .off }

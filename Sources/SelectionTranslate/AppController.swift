@@ -300,10 +300,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func showUsageStatistics() {
-        // Wait for status menu tracking to finish before presenting the window.
-        RunLoop.main.perform(inModes: [.default]) { [weak self] in
-            MainActor.assumeIsolated { self?.usageWindow.show() }
-        }
+        usageWindow.show()
     }
 
     @objc private func configureKey() {

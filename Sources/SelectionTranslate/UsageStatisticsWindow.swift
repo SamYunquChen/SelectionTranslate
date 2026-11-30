@@ -56,27 +56,29 @@ final class UsageStatisticsStore: ObservableObject {
 
 @MainActor
 final class UsageStatisticsWindow {
-    private let window: NSWindow
+    private let panel: NSPanel
 
     init(store: UsageStatisticsStore) {
         let contentSize = NSSize(width: 640, height: 460)
-        window = NSWindow(contentRect: NSRect(origin: .zero, size: contentSize),
-                          styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        window.title = "使用统计"
-        window.isReleasedWhenClosed = false
-        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        window.minSize = NSSize(width: 520, height: 300)
+        panel = NSPanel(contentRect: NSRect(origin: .zero, size: contentSize),
+                        styleMask: [.titled, .closable, .resizable, .nonactivatingPanel],
+                        backing: .buffered, defer: false)
+        panel.title = "使用统计"
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.isFloatingPanel = true
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.minSize = NSSize(width: 520, height: 300)
         let host = NSHostingController(rootView: UsageStatisticsView(store: store))
         host.sizingOptions = []
-        window.contentViewController = host
-        window.setContentSize(contentSize)
+        panel.contentViewController = host
+        panel.setContentSize(contentSize)
     }
 
     func show() {
-        if !window.isVisible { window.center() }
-        window.orderFrontRegardless()
-        if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
-        window.makeKeyAndOrderFront(nil)
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+        if !panel.isVisible || !panel.isOnActiveSpace { panel.center() }
+        panel.orderFrontRegardless()
     }
 }
 

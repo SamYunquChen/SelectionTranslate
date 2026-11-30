@@ -19,8 +19,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var permissionItem: NSMenuItem!
     private var loginItem: NSMenuItem!
     private var shortcutItem: NSMenuItem!
+    private var currentModelItem: NSMenuItem!
+    private var brandItems: [ModelChoice: NSMenuItem] = [:]
     private var modelItems: [MenuModelChoice: NSMenuItem] = [:]
-    private var kimiMenuItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureMenu()
@@ -44,7 +45,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func configureMenu() {
         let menu = NSMenu()
         menu.delegate = self
-        addModel(.deepSeek, to: menu)
+        currentModelItem = menu.addItem(withTitle: currentModelTitle, action: nil, keyEquivalent: "")
+        currentModelItem.isEnabled = false
+
+        let models = NSMenu(title: "模型")
+        let deepSeekMenu = NSMenu(title: "DeepSeek")
+        addModel(.deepSeek, to: deepSeekMenu)
 
         let kimiMenu = NSMenu(title: "Kimi")
         addModel(.kimiOpenPlatform(.openPlatformChina), to: kimiMenu)
@@ -53,8 +59,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let header = kimiMenu.addItem(withTitle: "Coding Plan（中国大陆）", action: nil, keyEquivalent: "")
         header.isEnabled = false
         for model in KimiCodingModel.allCases { addModel(.kimiCodingPlan(model), to: kimiMenu) }
-        kimiMenuItem = menu.addItem(withTitle: "Kimi", action: nil, keyEquivalent: "")
-        kimiMenuItem.submenu = kimiMenu
+        brandItems[.kimi] = addSubmenu(kimiMenu, to: models)
+        brandItems[.deepSeek] = addSubmenu(deepSeekMenu, to: models)
+        addSubmenu(models, to: menu)
 
         menu.addItem(.separator())
         let key = menu.addItem(withTitle: "设置当前模型的 API 密钥…", action: #selector(configureKey), keyEquivalent: "")
@@ -73,6 +80,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
         updateModelMenuChecks()
         updateModelIcon()
+    }
+
+    @discardableResult
+    private func addSubmenu(_ submenu: NSMenu, to menu: NSMenu) -> NSMenuItem {
+        let item = menu.addItem(withTitle: submenu.title, action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        return item
     }
 
     private func addModel(_ choice: MenuModelChoice, to menu: NSMenu) {
@@ -117,7 +131,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateModelMenuChecks() {
         let selected = currentMenuModel
-        kimiMenuItem.state = selected == .deepSeek ? .off : .on
+        currentModelItem.title = currentModelTitle
+        let brand = settings.model
+        for (choice, item) in brandItems { item.state = choice == brand ? .on : .off }
         for (choice, item) in modelItems { item.state = choice == selected ? .on : .off }
     }
 

@@ -5,7 +5,7 @@ macOS 菜单栏英译中工具。选中英文后点击浮出的「翻译」，�
 ## 安装和使用
 
 1. 在 macOS 13 或更新版本上安装 Command Line Tools 或 Xcode。在项目目录执行 `./Scripts/build-app.sh`，把 `build/SelectionTranslate.zip` 里的 `SelectionTranslate.app` 解压到「应用程序」文件夹并打开。构建产物默认使用本地临时签名。
-2. 从菜单栏里选择模型，再点「设置当前模型的 API 密钥…」。DeepSeek 密钥来自 [DeepSeek 开放平台](https://platform.deepseek.com/)。展开「Kimi」可选[中国大陆开放平台](https://platform.kimi.com/)、[国际开放平台](https://platform.kimi.ai/)或[中国大陆 Coding Plan](https://www.kimi.com/code/docs/)的模型。请选择与密钥来源一致的菜单项。保存后重新打开密钥窗口，点「测试 API」检查所选模型能否返回译文。
+2. 点状态栏图标，顶部显示当前模型。通过「模型 → 品牌」选择具体模型，再点「设置当前模型的 API 密钥…」。DeepSeek 密钥来自 [DeepSeek 开放平台](https://platform.deepseek.com/)。在「模型 → Kimi」里可选[中国大陆开放平台](https://platform.kimi.com/)、[国际开放平台](https://platform.kimi.ai/)或[中国大陆 Coding Plan](https://www.kimi.com/code/docs/)的模型。请选择与密钥来源一致的菜单项。保存后重新打开密钥窗口，点「测试 API」检查所选模型能否返回译文。
 3. 从菜单栏选择「开启辅助功能权限…」，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 SelectionTranslate。看到菜单项打勾后，回到原应用拖选或双击选中英文，再点「翻译」。键盘用 Shift 加方向键扩展选区时也会尝试显示按钮。如果更新本地临时签名的版本后，系统设置仍开启但菜单没有打勾，请移除旧条目，再添加当前的应用程序。
 4. 如需随 macOS 登录启动，在菜单栏勾选「登录时自动启动」。
 

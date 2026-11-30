@@ -9,13 +9,19 @@ macOS 菜单栏英译中工具。选中英文后点击浮出的「翻译」，�
 3. 从菜单栏选择「开启辅助功能权限…」，在「系统设置 → 隐私与安全性 → 辅助功能」中允许 SelectionTranslate。看到菜单项打勾后，回到原应用拖选或双击选中英文，再点「翻译」。键盘用 Shift 加方向键扩展选区时也会尝试显示按钮。如果更新本地临时签名的版本后，系统设置仍开启但菜单没有打勾，请移除旧条目，再添加当前的应用程序。
 4. 如需随 macOS 登录启动，在菜单栏勾选「登录时自动启动」。
 
+### 在这台 Mac 上保留辅助功能授权
+
+在用于持续构建的 Mac 上运行一次 `bash Scripts/setup-local-signing.sh`，再运行 `./Scripts/build-app.sh`。脚本为当前用户创建专用的本地签名身份，后续构建会自动复用它。首次从临时签名切换时，请移除旧的辅助功能条目并添加一次新应用。以后用同一签名身份和应用标识符更新同一路径的应用，macOS 就能识别它是同一个应用。
+
+签名身份存放在 `~/Library/Application Support/SelectionTranslate/Signing`。保留这个目录可跨源码清理和重新构建使用同一身份。有 Apple Development 或 Developer ID 签名时，也可以用 `SELECTION_TRANSLATE_SIGN_IDENTITY` 指定。用于公开分发的安装包应使用适合分发的 Apple 签名和公证。
+
 在应用没有暴露可读选区时，可以按 **⌥⇧T** 读取当前选区，也可以先自己复制文字，再点菜单栏「翻译剪贴板」。普通可访问文本走 macOS 辅助功能。对 Safari 和 Chromium 系应用补查网页选区，对微信、终端、预览和 WPS 等应用的部分拖选尝试提供复制入口。需要模拟复制时，只有点翻译按钮或按快捷键才触发，并尽量原样恢复剪贴板。应用、文档和版本的实现会影响选区读取，例如图片中的英文需要先复制成文本。
 
 ## 模型与数据
 
 - [DeepSeek V4.1 Flash](https://api-docs.deepseek.com/quick_start/pricing/) 使用 `deepseek-flash`，默认关闭推理。密钥来自 [DeepSeek 开放平台](https://platform.deepseek.com/)。
 - Kimi `kimi-k3.1-pro` 可使用[中国大陆开放平台](https://platform.kimi.com/)或[国际开放平台](https://platform.kimi.ai/)的对应密钥。[中国大陆 Coding Plan](https://www.kimi.com/code/docs/kimi-code/models.html) 可选 `k3.1-pro`、`k3.1-pro-highspeed`、`k3`、`k3-256k`、`kimi-for-coding` 和 `kimi-for-coding-highspeed`，以订阅档位为准。
-- GPT 调用官方 `codex exec`，提供 GPT-6.2 Sol、GPT-6.2 Astra 和 GPT-6 Luna。用 `codex login` 登录 ChatGPT 个人订阅。Codex CLI 逐段返回译文。 [Codex 登录说明](https://developers.openai.com/codex/auth/)
+- GPT 通过本机官方 Codex App Server 的标准输入输出接口流式翻译，一次请求可处理多段。提供 GPT-6.2 Sol、GPT-6.2 Astra 和 GPT-6 Luna。用 `codex login` 登录 ChatGPT 个人订阅。 [Codex 登录说明](https://developers.openai.com/codex/auth/)
 - Claude 调用官方 `claude -p`，提供 Claude Sonnet 5.5、Opus 5.5 和 Haiku 5.5。用 `claude auth login` 登录 Claude 个人订阅。Claude Code 流式返回结果。可用模型和额度以账号为准。 [Claude 订阅与程序化调用说明](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
 - GPT 和 Claude 的 CLI 每次启动时读取 macOS 当前启用的 HTTP/HTTPS 系统代理。切换代理后，下次请求会读取新设置。
 - 菜单栏的「推理程度」按模型记住选择，灰色表示该模型无法使用此档。Kimi 的可调模型默认选「低」，K2.7 Code Highspeed 由服务端固定开启。Coding Plan 的 K3 和 K3 256K 在关闭推理时会切换到 K2.8 Preview，因此这两个模型的「关闭」显示为灰色。

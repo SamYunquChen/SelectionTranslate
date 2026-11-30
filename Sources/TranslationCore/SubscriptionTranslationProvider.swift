@@ -88,31 +88,29 @@ public struct SubscriptionTranslationProvider: TranslationProvider {
     }
 
     public func translate(_ segments: [TranslationSegment]) async throws -> [Int: String] {
-        guard !segments.isEmpty else { return [:] }
-        let cli = try LocalCLI(executable: model.service.executable)
-        try await model.service.checkLogin(using: cli)
-        let rows = try await run(segments, using: cli) { _ in }
+        let rows = try await translate(segments) { _ in }
         return Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.text) })
     }
 
     public func translateProgressively(_ segments: [TranslationSegment],
                                        onSegment: @Sendable (TranslationSegment) async -> Void) async throws {
-        guard !segments.isEmpty else { return }
-        let cli = try LocalCLI(executable: model.service.executable)
-        try await model.service.checkLogin(using: cli)
-        if model.service == .claude {
-            _ = try await run(segments, using: cli, onSegment: onSegment)
-        } else {
-            // Codex exec reports completed messages. Send one row at a time so the reader can update between runs.
-            for segment in segments {
-                try Task.checkCancellation()
-                _ = try await run([segment], using: cli, onSegment: onSegment)
-            }
-        }
+        _ = try await translate(segments, onSegment: onSegment)
     }
 
-    private func run(_ segments: [TranslationSegment], using cli: LocalCLI,
-                     onSegment: @Sendable (TranslationSegment) async -> Void) async throws -> [TranslationSegment] {
+    private func translate(_ segments: [TranslationSegment],
+                           onSegment: @Sendable (TranslationSegment) async -> Void) async throws -> [TranslationSegment] {
+        guard !segments.isEmpty else { return [] }
+        let cli = try LocalCLI(executable: model.service.executable)
+        if model.service == .codex {
+            let codex = CodexTranslation(model: model, effort: effort, recordUsage: recordUsage)
+            return try await codex.translate(segments, using: cli, onSegment: onSegment)
+        }
+        try await model.service.checkLogin(using: cli)
+        return try await translateWithClaude(segments, using: cli, onSegment: onSegment)
+    }
+
+    private func translateWithClaude(_ segments: [TranslationSegment], using cli: LocalCLI,
+                                     onSegment: @Sendable (TranslationSegment) async -> Void) async throws -> [TranslationSegment] {
         let json = try JSONEncoder().encode(segments)
         var output = TranslationOutputStream(segments: segments)
         var rows: [TranslationSegment] = []
@@ -122,25 +120,18 @@ public struct SubscriptionTranslationProvider: TranslationProvider {
         var failure: LocalCLIError?
 
         do {
-            let instructions = model.service == .codex ? TranslationOutput.instructions : nil
-            let status = try await cli.run(arguments, input: json, codexInstructions: instructions) { line in
+            let status = try await cli.run(claudeArguments, input: json) { line in
                 guard let event = try? JSONDecoder().decode(OutputEvent.self, from: Data(line.utf8)) else { return }
                 if let reported = event.usage?.total { tokens = reported }
-                switch (model.service, event.type) {
-                case (.codex, "item.completed") where event.item?.type == "agent_message":
-                    finalText = event.item?.text
-                case (.codex, "turn.completed"):
-                    completed = true
-                case (.codex, "turn.failed"), (.codex, "error"):
-                    failure = .remoteFailure(model.title)
-                case (.claude, "stream_event") where event.event?.delta?.type == "text_delta":
+                switch event.type {
+                case "stream_event" where event.event?.delta?.type == "text_delta":
                     if let delta = event.event?.delta?.text {
                         for row in try output.append(delta) {
                             rows.append(row)
                             await onSegment(row)
                         }
                     }
-                case (.claude, "result"):
+                case "result":
                     completed = event.isError != true && event.subtype == "success"
                     if completed { finalText = event.result }
                     else if event.result?.contains("the network this request came from isn't allowed") == true {
@@ -165,21 +156,11 @@ public struct SubscriptionTranslationProvider: TranslationProvider {
         return rows
     }
 
-    private var arguments: [String] {
-        switch model.service {
-        case .claude:
-            return ["-p", "--restricted", "--no-session-persistence", "--tools", "", "--disable-slash-commands",
-                    "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
-                    "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                    "--system-prompt", TranslationOutput.instructions, "--model", model.rawValue, "--effort", effort.rawValue]
-        case .codex:
-            let disabled = ["shell_tool", "unified_exec", "apps", "plugins", "hooks", "multi_agent_v2",
-                            "browser_use", "computer_use"]
-            return ["exec", "--skip-git-repo-check", "--ignore-user-config", "--ephemeral", "--json", "--sandbox", "read-only",
-                    "-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\"",
-                    "--model", model.rawValue, "-c", "model_reasoning_effort=\"\(effort.rawValue)\""]
-                + disabled.flatMap { ["--disable", $0] } + ["-"]
-        }
+    private var claudeArguments: [String] {
+        ["-p", "--restricted", "--no-session-persistence", "--tools", "", "--disable-slash-commands",
+         "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
+         "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+         "--system-prompt", TranslationOutput.instructions, "--model", model.rawValue, "--effort", effort.rawValue]
     }
 
     private struct OutputEvent: Decodable {
@@ -201,12 +182,11 @@ public struct SubscriptionTranslationProvider: TranslationProvider {
         let type: String
         let subtype: String?
         let isError: Bool?
-        let item: Message?
         let event: StreamEvent?
         let result: String?
         let usage: Usage?
         enum CodingKeys: String, CodingKey {
-            case type, subtype, item, event, result, usage
+            case type, subtype, event, result, usage
             case isError = "is_error"
         }
     }

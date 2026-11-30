@@ -19,7 +19,21 @@ xcrun --sdk macosx swiftc "${swift_options[@]}" -I "$staging" -L "$staging" -lTr
 
 install -m 644 Support/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign "${SELECTION_TRANSLATE_SIGN_IDENTITY:--}" "$app"
+signing_dir="$HOME/Library/Application Support/SelectionTranslate/Signing"
+if [[ -z "${SELECTION_TRANSLATE_SIGN_IDENTITY:-}" && -e "$signing_dir" ]]; then
+    keychain="$signing_dir/SelectionTranslate.keychain-db"
+    identity=$(cat "$signing_dir/identity")
+    if [[ ! "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
+        printf 'Invalid SelectionTranslate signing identity.\n' >&2
+        exit 1
+    fi
+    bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")
+    requirement="designated => identifier \"$bundle_id\" and certificate leaf = H\"$identity\""
+    security unlock-keychain -p "$(cat "$signing_dir/password")" "$keychain"
+    codesign --force --timestamp=none --keychain "$keychain" --sign "$identity" --requirements "=$requirement" "$app"
+else
+    codesign --force --sign "${SELECTION_TRANSLATE_SIGN_IDENTITY:--}" "$app"
+fi
 codesign --verify --strict "$app"
 archive="$PWD/build/SelectionTranslate.zip"
 ditto -c -k --keepParent --norsrc --noextattr "$app" "$staging/SelectionTranslate.zip"

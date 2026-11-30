@@ -33,8 +33,18 @@ struct LocalCLI {
                        "LANG": "en_US.UTF-8", "TMPDIR": FileManager.default.temporaryDirectory.path]
     }
 
-    func run(_ arguments: [String], input: Data? = nil, captureErrors: Bool = false, codexInstructions: String? = nil,
+    func run(_ arguments: [String], input: Data? = nil, captureErrors: Bool = false,
              onLine: (String) async throws -> Void) async throws -> Int32 {
+        try await connect(arguments, captureErrors: captureErrors) { _, writer, output in
+            if let input { try writer.write(contentsOf: input) }
+            try writer.close()
+            var lines = output
+            while let line = try await lines.next() { try await onLine(line) }
+        }
+    }
+
+    func connect(_ arguments: [String], captureErrors: Bool = false,
+                 interact: (URL, FileHandle, OutputLines) async throws -> Void) async throws -> Int32 {
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appendingPathComponent("SelectionTranslate-\(UUID())", isDirectory: true)
         try manager.createDirectory(at: directory, withIntermediateDirectories: false,
@@ -45,21 +55,13 @@ struct LocalCLI {
         let output = Pipe()
         let reader = output.fileHandleForReading
         let stdin = Pipe()
+        let writer = stdin.fileHandleForWriting
         process.executableURL = executable
-        if let codexInstructions {
-            let file = directory.appendingPathComponent("instructions.txt")
-            try codexInstructions.write(to: file, atomically: true, encoding: .utf8)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .withoutEscapingSlashes
-            let path = String(decoding: try encoder.encode(file.path), as: UTF8.self)
-            process.arguments = Array(arguments.prefix(1)) + ["-c", "model_instructions_file=\(path)"] + arguments.dropFirst()
-        } else {
-            process.arguments = arguments
-        }
+        process.arguments = arguments
         let systemProxies = SCDynamicStoreCopyProxies(nil) as? [String: Any] ?? [:]
         process.environment = environment.merging(Self.proxyEnvironment(from: systemProxies)) { _, proxy in proxy }
         process.currentDirectoryURL = directory
-        process.standardInput = input == nil ? FileHandle.nullDevice : stdin
+        process.standardInput = stdin
         process.standardOutput = output
         process.standardError = captureErrors ? output : FileHandle.nullDevice
 
@@ -69,7 +71,10 @@ struct LocalCLI {
             if data.isEmpty { continuation.finish() }
             else { continuation.yield(data) }
         }
-        defer { reader.readabilityHandler = nil }
+        defer {
+            try? writer.close()
+            reader.readabilityHandler = nil
+        }
 
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -83,28 +88,38 @@ struct LocalCLI {
                 if process.isRunning { process.terminate() }
             }
             try Task.checkCancellation()
-            if let input {
-                let writer = stdin.fileHandleForWriting
-                defer { try? writer.close() }
-                try writer.write(contentsOf: input)
-            }
-
-            var pending = Data()
-            for await data in chunks {
-                try Task.checkCancellation()
-                pending.append(data)
-                while let newline = pending.firstIndex(of: 10) {
-                    let line = String(decoding: pending[..<newline], as: UTF8.self)
-                    pending.removeSubrange(...newline)
-                    try await onLine(line)
-                }
-            }
-            if !pending.isEmpty { try await onLine(String(decoding: pending, as: UTF8.self)) }
+            try await interact(directory, writer, OutputLines(chunks.makeAsyncIterator()))
+            try? writer.close()
             try Task.checkCancellation()
             process.waitUntilExit()
             return process.terminationStatus
         } onCancel: {
             if process.isRunning { process.terminate() }
+        }
+    }
+
+    struct OutputLines {
+        private var chunks: AsyncStream<Data>.Iterator
+        private var pending = Data()
+
+        fileprivate init(_ chunks: AsyncStream<Data>.Iterator) { self.chunks = chunks }
+
+        mutating func next() async throws -> String? {
+            try Task.checkCancellation()
+            while pending.firstIndex(of: 10) == nil, let data = await chunks.next() {
+                try Task.checkCancellation()
+                pending.append(data)
+            }
+            try Task.checkCancellation()
+            if let newline = pending.firstIndex(of: 10) {
+                let line = String(decoding: pending[..<newline], as: UTF8.self)
+                pending.removeSubrange(...newline)
+                return line
+            }
+            guard !pending.isEmpty else { return nil }
+            let line = String(decoding: pending, as: UTF8.self)
+            pending.removeAll()
+            return line
         }
     }
 

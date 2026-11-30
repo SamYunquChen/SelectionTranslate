@@ -98,6 +98,37 @@ func codingPlanDisablesReasoningOnlyWhenTheModelStaysSelected(_ model: KimiCodin
     await #expect(throws: TranslationError.httpStatus(401)) { try await provider.translate(rows) }
 }
 
+@Test func usageReportingPreservesTokenCountsAndExcludesFailuresFromLatency() async throws {
+    let recorder = UsageSamples()
+    let rows = try TranslationText.segments(in: "A short sentence.\nAnother paragraph.")
+    for path in ["usage-total", "usage-sum", "usage-truncated", "auth", "network-failure"] {
+        let endpoint = try #require(URL(string: "https://test.example/\(path)"))
+        let provider = ChatCompletionsProvider(model: ChatModel(endpoint: endpoint, id: "sample"),
+                                               apiKey: "test-value", session: stubSession(), recordUsage: { sample in
+                                                   await recorder.append(sample)
+                                               })
+        switch path {
+        case "usage-truncated":
+            await #expect(throws: TranslationError.incompleteResponse) { try await provider.translate(rows) }
+        case "auth":
+            await #expect(throws: TranslationError.httpStatus(401)) { try await provider.translate(rows) }
+        case "network-failure":
+            await #expect(throws: URLError.self) { try await provider.translate(rows) }
+        default:
+            #expect(try await provider.translate(rows)[0] == "一个短句。")
+        }
+    }
+    let samples = await recorder.samples
+    #expect(samples.map(\.tokens) == [120, 90, 45, nil, nil])
+    #expect(samples.map { $0.successfulDurationNanoseconds != nil } == [true, true, false, false, false])
+    #expect(samples.allSatisfy { $0.apiHost == "test.example" && $0.modelID == "sample" })
+}
+
+private actor UsageSamples {
+    private(set) var samples: [APIUsageSample] = []
+    func append(_ sample: APIUsageSample) { samples.append(sample) }
+}
+
 private func stubSession() -> URLSession {
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [CompletionStub.self]
@@ -112,6 +143,10 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         do {
             let url = try #require(request.url)
+            if url.path == "/network-failure" {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
             let status: Int
             switch url.path {
             case "/auth": status = 401
@@ -126,10 +161,18 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
             let content = try JSONSerialization.data(withJSONObject: ["translations": entries])
             let json = String(decoding: content, as: UTF8.self)
             let text = url.host == "api.kimi.com" ? "```json\n\(json)\n```" : json
-            let response = try JSONSerialization.data(withJSONObject: ["choices": [[
-                "finish_reason": url.path == "/truncated" ? "length" : "stop",
+            let truncated = url.path == "/truncated" || url.path == "/usage-truncated"
+            var body: [String: Any] = ["choices": [[
+                "finish_reason": truncated ? "length" : "stop",
                 "message": ["content": text, "reasoning_content": "ignored"]
-            ]]])
+            ]]]
+            switch url.path {
+            case "/usage-total": body["usage"] = ["total_tokens": 120, "prompt_tokens": 40, "completion_tokens": 50]
+            case "/usage-sum": body["usage"] = ["prompt_tokens": 40, "completion_tokens": 50]
+            case "/usage-truncated": body["usage"] = ["total_tokens": 45]
+            default: break
+            }
+            let response = try JSONSerialization.data(withJSONObject: body)
             let http = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil))
             client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: response)

@@ -40,17 +40,43 @@ public struct ChatCompletionsProvider: TranslationProvider {
     private let apiKey: String
     private let reasoningEffort: ReasoningEffort?
     private let session: URLSession
+    private let recordUsage: (@Sendable (APIUsageSample) async -> Void)?
 
-    public init(model: ChatModel, apiKey: String, reasoningEffort: ReasoningEffort? = nil, session: URLSession? = nil) {
+    public init(model: ChatModel, apiKey: String, reasoningEffort: ReasoningEffort? = nil, session: URLSession? = nil,
+                recordUsage: (@Sendable (APIUsageSample) async -> Void)? = nil) {
         self.model = model
         self.apiKey = apiKey
         self.reasoningEffort = model.resolveReasoningEffort(reasoningEffort)
         self.session = session ?? Self.session
+        self.recordUsage = recordUsage
     }
 
     public func translate(_ segments: [TranslationSegment]) async throws -> [Int: String] {
         guard !segments.isEmpty else { return [:] }
-        let (data, response) = try await session.data(for: makeRequest(segments), delegate: Self.redirects)
+        let request = try makeRequest(segments)
+        let apiHost = model.endpoint.host ?? "unknown"
+        let started = DispatchTime.now().uptimeNanoseconds
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request, delegate: Self.redirects)
+        } catch {
+            await recordUsage?(APIUsageSample(apiHost: apiHost, modelID: model.id,
+                                             tokens: nil, successfulDurationNanoseconds: nil))
+            throw error
+        }
+        let duration = DispatchTime.now().uptimeNanoseconds - started
+        let result = Result { try decodeTranslation(data, response: response, segments: segments) }
+        if let recordUsage {
+            let tokenCount = (try? JSONDecoder().decode(UsageEnvelope.self, from: data))?.usage?.tokenCount
+            let success = (try? result.get()) != nil
+            await recordUsage(APIUsageSample(apiHost: apiHost, modelID: model.id, tokens: tokenCount,
+                                             successfulDurationNanoseconds: success ? duration : nil))
+        }
+        return try result.get()
+    }
+
+    private func decodeTranslation(_ data: Data, response: URLResponse, segments: [TranslationSegment]) throws -> [Int: String] {
         guard let http = response as? HTTPURLResponse else { throw TranslationError.invalidResponse }
         if case .kimiCodingPlan(let selected) = model.options, http.statusCode == 403 {
             throw TranslationError.codingPlanForbidden(model: selected)
@@ -170,6 +196,29 @@ public struct ChatCompletionsProvider: TranslationProvider {
     }
 
     private struct Output: Decodable { let translations: [TranslationSegment] }
+
+    private struct UsageEnvelope: Decodable {
+        struct Usage: Decodable {
+            let totalTokens: UInt64?
+            let promptTokens: UInt64?
+            let completionTokens: UInt64?
+
+            enum CodingKeys: String, CodingKey {
+                case totalTokens = "total_tokens"
+                case promptTokens = "prompt_tokens"
+                case completionTokens = "completion_tokens"
+            }
+
+            var tokenCount: UInt64? {
+                if let totalTokens { return totalTokens }
+                guard let promptTokens, let completionTokens else { return nil }
+                let (total, overflow) = promptTokens.addingReportingOverflow(completionTokens)
+                return overflow ? nil : total
+            }
+        }
+
+        let usage: Usage?
+    }
 
     private final class BlockRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask,

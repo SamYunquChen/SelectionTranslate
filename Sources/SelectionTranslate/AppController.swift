@@ -10,6 +10,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let offer = SelectionButton()
     private let monitor = SelectionMonitor()
     private let clipboard = ClipboardSelection()
+    private let usageStore = UsageStatisticsStore()
+    private lazy var usageWindow = UsageStatisticsWindow(store: usageStore)
     private let login = SMAppService.mainApp
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private var permissionTimer: Timer?
@@ -82,6 +84,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         key.target = self
         let copy = menu.addItem(withTitle: "翻译剪贴板", action: #selector(translateClipboard), keyEquivalent: "")
         copy.target = self
+        let usage = menu.addItem(withTitle: "使用统计…", action: #selector(showUsageStatistics), keyEquivalent: "")
+        usage.target = self
         shortcutItem = menu.addItem(withTitle: "翻译选区快捷键  ⌥⇧T", action: nil, keyEquivalent: "")
         menu.addItem(.separator())
         permissionItem = menu.addItem(withTitle: "开启辅助功能权限…", action: #selector(openAccessibility), keyEquivalent: "")
@@ -284,10 +288,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let endpoint = settings.kimiEndpoint
         let chatModel = model.chatModel(kimiEndpoint: endpoint, codingModel: settings.kimiCodingModel)
         let effort = settings.reasoningEffort(for: chatModel)
-        window.present(text) { [settings] in
+        window.present(text) { [settings, usageStore] in
             guard let key = try settings.key(for: model, kimiEndpoint: endpoint) else { throw MissingKey(model: model) }
-            return ChatCompletionsProvider(model: chatModel, apiKey: key, reasoningEffort: effort)
+            return ChatCompletionsProvider(model: chatModel, apiKey: key, reasoningEffort: effort, recordUsage: { sample in
+                await usageStore.record(sample)
+            })
         }
+    }
+
+    @objc private func showUsageStatistics() {
+        usageWindow.show()
     }
 
     @objc private func configureKey() {
@@ -317,10 +327,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         var apiTest: APIKeyTestView?
         if let storedKey {
-            let view = APIKeyTestView(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: testHeight)) {
+            let view = APIKeyTestView(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: testHeight)) { [usageStore] in
                 let entered = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 let key = entered.isEmpty ? storedKey : try Self.validateKey(entered)
-                return ChatCompletionsProvider(model: chatModel, apiKey: key, reasoningEffort: effort)
+                return ChatCompletionsProvider(model: chatModel, apiKey: key, reasoningEffort: effort, recordUsage: { sample in
+                    await usageStore.record(sample)
+                })
             }
             apiTest = view
             accessory.addSubview(view)

@@ -19,7 +19,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var permissionItem: NSMenuItem!
     private var loginItem: NSMenuItem!
     private var shortcutItem: NSMenuItem!
-    private var modelItems: [ModelChoice: NSMenuItem] = [:]
+    private var modelItems: [MenuModelChoice: NSMenuItem] = [:]
+    private var kimiMenuItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureMenu()
@@ -43,12 +44,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func configureMenu() {
         let menu = NSMenu()
         menu.delegate = self
-        for model in ModelChoice.allCases {
-            let item = menu.addItem(withTitle: model.title, action: #selector(selectModel(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = model.rawValue
-            modelItems[model] = item
-        }
+        addModel(.deepSeek, to: menu)
+
+        let kimiMenu = NSMenu(title: "Kimi")
+        addModel(.kimiOpenPlatform(.openPlatformChina), to: kimiMenu)
+        addModel(.kimiOpenPlatform(.openPlatformInternational), to: kimiMenu)
+        kimiMenu.addItem(.separator())
+        let header = kimiMenu.addItem(withTitle: "Coding Plan（中国大陆）", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        for model in KimiCodingModel.allCases { addModel(.kimiCodingPlan(model), to: kimiMenu) }
+        kimiMenuItem = menu.addItem(withTitle: "Kimi", action: nil, keyEquivalent: "")
+        kimiMenuItem.submenu = kimiMenu
+
         menu.addItem(.separator())
         let key = menu.addItem(withTitle: "设置当前模型的 API 密钥…", action: #selector(configureKey), keyEquivalent: "")
         key.target = self
@@ -64,7 +71,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let quit = menu.addItem(withTitle: "退出划词翻译", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         statusItem.menu = menu
+        updateModelMenuChecks()
         updateModelIcon()
+    }
+
+    private func addModel(_ choice: MenuModelChoice, to menu: NSMenu) {
+        let item = menu.addItem(withTitle: choice.title, action: #selector(selectModel(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = choice
+        modelItems[choice] = item
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -74,13 +89,41 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         shortcutItem.title = monitor.shortcutIsRegistered ? "翻译选区快捷键  ⌥⇧T" : "翻译选区快捷键未启用"
         loginItem.title = login.status == .requiresApproval ? "在系统设置中允许自动启动…" : "登录时自动启动"
         loginItem.state = login.status == .enabled ? .on : .off
-        for (model, item) in modelItems { item.state = model == settings.model ? .on : .off }
+        updateModelMenuChecks()
     }
 
     @objc private func selectModel(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, let model = ModelChoice(rawValue: id) else { return }
-        settings.model = model
+        guard let choice = sender.representedObject as? MenuModelChoice else { return }
+        switch choice {
+        case .deepSeek:
+            settings.model = .deepSeek
+        case .kimiOpenPlatform(let endpoint):
+            settings.kimiEndpoint = endpoint
+            settings.model = .kimi
+        case .kimiCodingPlan(let model):
+            settings.kimiCodingModel = model
+            settings.kimiEndpoint = .codingPlanChina
+            settings.model = .kimi
+        }
+        updateModelMenuChecks()
         updateModelIcon()
+    }
+
+    private var currentMenuModel: MenuModelChoice {
+        guard settings.model == .kimi else { return .deepSeek }
+        let endpoint = settings.kimiEndpoint
+        return endpoint == .codingPlanChina ? .kimiCodingPlan(settings.kimiCodingModel) : .kimiOpenPlatform(endpoint)
+    }
+
+    private func updateModelMenuChecks() {
+        let selected = currentMenuModel
+        kimiMenuItem.state = selected == .deepSeek ? .off : .on
+        for (choice, item) in modelItems { item.state = choice == selected ? .on : .off }
+    }
+
+    private var currentModelTitle: String {
+        let choice = currentMenuModel
+        return choice == .deepSeek ? choice.title : "Kimi \(choice.title)"
     }
 
     private func updateModelIcon() {
@@ -100,8 +143,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         image.isTemplate = true
         statusItem.button?.image = image
-        statusItem.button?.toolTip = "划词翻译 · \(model.title)"
-        statusItem.button?.setAccessibilityLabel("划词翻译，\(model.title)")
+        statusItem.button?.toolTip = "划词翻译 · \(currentModelTitle)"
+        statusItem.button?.setAccessibilityLabel("划词翻译，\(currentModelTitle)")
     }
 
     private func updateMonitoring() {
@@ -183,60 +226,44 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func present(_ text: String, model: ModelChoice) {
+        let endpoint = settings.kimiEndpoint
+        let codingModel = settings.kimiCodingModel
         window.present(text) { [settings] in
-            guard let key = try settings.key(for: model) else { throw MissingKey(model: model) }
-            return model.provider(apiKey: key, kimiEndpoint: settings.kimiEndpoint)
+            guard let key = try settings.key(for: model, kimiEndpoint: endpoint) else { throw MissingKey(model: model) }
+            return model.provider(apiKey: key, kimiEndpoint: endpoint, codingModel: codingModel)
         }
     }
 
     @objc private func configureKey() {
         let model = settings.model
+        let endpoint = settings.kimiEndpoint
+        let codingModel = settings.kimiCodingModel
         let storedKey: String?
-        do { storedKey = try settings.key(for: model) }
+        do { storedKey = try settings.key(for: model, kimiEndpoint: endpoint) }
         catch { showMessage(error.localizedDescription); return }
         let existing = storedKey != nil
 
         let alert = NSAlert()
-        alert.messageText = model.title
-        alert.informativeText = existing ? "已保存密钥。输入新值可以替换密钥。" : "输入 API 密钥。密钥存入 macOS 钥匙串。"
+        alert.messageText = currentModelTitle
+        let instructions = existing ? "已保存密钥。输入新值可以替换密钥。" : "输入 API 密钥。密钥存入 macOS 钥匙串。"
+        alert.informativeText = model == .kimi && endpoint == .codingPlanChina ? "\(endpoint.title)\n\(instructions)" : instructions
         let fieldWidth: CGFloat = 268
         let fieldHeight: CGFloat = 26
-        let endpointHeight: CGFloat = model == .kimi ? 36 : 0
         let testHeight: CGFloat = existing ? 74 : 0
-        let fieldY = endpointHeight + testHeight
         // NSAlert sizes its accessory from its frame before the alert is shown.
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: fieldHeight + fieldY))
-        let field = APIKeyField(frame: NSRect(x: 0, y: fieldY, width: fieldWidth, height: fieldHeight))
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: fieldHeight + testHeight))
+        let field = APIKeyField(frame: NSRect(x: 0, y: testHeight, width: fieldWidth, height: fieldHeight))
         field.placeholderString = existing ? "输入新密钥" : "API 密钥"
         field.setAccessibilityLabel("API 密钥")
         field.autoresizingMask = [.width]
         accessory.addSubview(field)
 
-        let endpoints: NSPopUpButton?
-        if model == .kimi {
-            let popup = NSPopUpButton(frame: NSRect(x: 0, y: testHeight, width: fieldWidth, height: 26))
-            for endpoint in KimiAPIEndpoint.allCases {
-                popup.addItem(withTitle: endpoint.title)
-                popup.item(withTitle: endpoint.title)?.representedObject = endpoint.rawValue
-            }
-            popup.selectItem(withTitle: settings.kimiEndpoint.title)
-            popup.setAccessibilityLabel("Kimi API 来源")
-            popup.autoresizingMask = [.width]
-            accessory.addSubview(popup)
-            endpoints = popup
-        } else {
-            endpoints = nil
-        }
-        let selectedEndpoint = { [settings] in
-            (endpoints?.selectedItem?.representedObject as? String).flatMap(KimiAPIEndpoint.init(rawValue:))
-                ?? settings.kimiEndpoint
-        }
         var apiTest: APIKeyTestView?
         if let storedKey {
             let view = APIKeyTestView(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: testHeight)) {
                 let entered = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 let key = entered.isEmpty ? storedKey : try Self.validateKey(entered)
-                return model.provider(apiKey: key, kimiEndpoint: selectedEndpoint())
+                return model.provider(apiKey: key, kimiEndpoint: endpoint, codingModel: codingModel)
             }
             apiTest = view
             accessory.addSubview(view)
@@ -254,11 +281,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .alertFirstButtonReturn:
                 let key = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !key.isEmpty {
-                    try settings.setKey(Self.validateKey(key), for: model)
+                    try settings.setKey(Self.validateKey(key), for: model, kimiEndpoint: endpoint)
                 }
-                if endpoints != nil { settings.kimiEndpoint = selectedEndpoint() }
             case .alertThirdButtonReturn where existing:
-                try settings.removeKey(for: model)
+                try settings.removeKey(for: model, kimiEndpoint: endpoint)
             default:
                 break
             }
@@ -288,6 +314,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private struct MissingKey: LocalizedError {
         let model: ModelChoice
         var errorDescription: String? { "请从菜单栏为 \(model.title) 设置 API 密钥。" }
+    }
+
+    private enum MenuModelChoice: Hashable {
+        case deepSeek
+        case kimiOpenPlatform(KimiAPIEndpoint)
+        case kimiCodingPlan(KimiCodingModel)
+
+        var title: String {
+            switch self {
+            case .deepSeek: ModelChoice.deepSeek.title
+            case .kimiOpenPlatform(let endpoint): "K3.1 Pro（\(endpoint.title)）"
+            case .kimiCodingPlan(let model): model.title
+            }
+        }
     }
 
     private struct InvalidKey: LocalizedError {

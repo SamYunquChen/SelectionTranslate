@@ -25,7 +25,7 @@ public enum TranslationError: LocalizedError, Equatable {
     case selectionTooLong
     case invalidResponse
     case incompleteResponse
-    case codingPlanForbidden
+    case codingPlanForbidden(model: KimiCodingModel)
     case httpStatus(Int)
 
     public var errorDescription: String? {
@@ -33,7 +33,8 @@ public enum TranslationError: LocalizedError, Equatable {
         case .selectionTooLong: return "选中的文字太长。请分次翻译（每次最多 160 KB 文本）。"
         case .invalidResponse: return "模型返回了无法解析的结果。"
         case .incompleteResponse: return "模型返回的译文不完整，可以重试。"
-        case .codingPlanForbidden: return "Kimi Coding Plan 拒绝访问（403）。请检查订阅是否有效并包含 K3.1 Pro。"
+        case .codingPlanForbidden(let model):
+            return "Kimi Coding Plan 拒绝访问（403）。请检查订阅是否有效并包含 \(model.title)。"
         case .httpStatus(401), .httpStatus(403): return "API 授权失败，请检查密钥来源和所选 API。"
         case .httpStatus(402): return "API 账户余额不足。"
         case .httpStatus(429): return "请求过多或超出 API 配额，请稍后重试。"

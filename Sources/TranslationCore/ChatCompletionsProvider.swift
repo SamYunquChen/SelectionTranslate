@@ -5,7 +5,7 @@ public struct ChatModel: Sendable {
         case jsonObject
         case deepSeek
         case kimi
-        case kimiCodingPlan
+        case kimiCodingPlan(KimiCodingModel)
     }
 
     public let endpoint: URL
@@ -29,10 +29,10 @@ public struct ChatModel: Sendable {
                          id: "kimi-k3.1-pro", options: .kimi)
     }
 
-    public static let kimiCodingPlanChina = ChatModel(
-        endpoint: URL(string: "https://api.kimi.com/coding/v1/chat/completions")!,
-        id: "k3.1-pro", options: .kimiCodingPlan
-    )
+    public static func kimiCodingPlanChina(_ model: KimiCodingModel) -> ChatModel {
+        ChatModel(endpoint: URL(string: "https://api.kimi.com/coding/v1/chat/completions")!,
+                  id: model.rawValue, options: .kimiCodingPlan(model))
+    }
 }
 
 public struct ChatCompletionsProvider: TranslationProvider {
@@ -50,7 +50,9 @@ public struct ChatCompletionsProvider: TranslationProvider {
         guard !segments.isEmpty else { return [:] }
         let (data, response) = try await session.data(for: makeRequest(segments), delegate: Self.redirects)
         guard let http = response as? HTTPURLResponse else { throw TranslationError.invalidResponse }
-        if case .kimiCodingPlan = model.options, http.statusCode == 403 { throw TranslationError.codingPlanForbidden }
+        if case .kimiCodingPlan(let selected) = model.options, http.statusCode == 403 {
+            throw TranslationError.codingPlanForbidden(model: selected)
+        }
         guard (200..<300).contains(http.statusCode) else { throw TranslationError.httpStatus(http.statusCode) }
         guard let answer = try? JSONDecoder().decode(ChatResponse.self, from: data),
               let choice = answer.choices.first else { throw TranslationError.invalidResponse }
@@ -87,14 +89,14 @@ public struct ChatCompletionsProvider: TranslationProvider {
         case .deepSeek:
             body["thinking"] = ["type": "disabled"]
             body["max_tokens"] = 6_144
-        case .kimi, .kimiCodingPlan:
+        case .kimi:
             body["reasoning_effort"] = "low"
             body["max_completion_tokens"] = 10_240
-            if case .kimi = model.options {
-                body["response_format"] = Self.kimiResponseFormat
-            } else {
-                body.removeValue(forKey: "response_format")
-            }
+            body["response_format"] = Self.kimiResponseFormat
+        case .kimiCodingPlan(let selected):
+            if selected != .k27CodeHighSpeed { body["reasoning_effort"] = "low" }
+            body["max_completion_tokens"] = 10_240
+            body.removeValue(forKey: "response_format")
         }
         var request = URLRequest(url: model.endpoint, timeoutInterval: 90)
         request.httpMethod = "POST"

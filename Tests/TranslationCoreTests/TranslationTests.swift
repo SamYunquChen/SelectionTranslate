@@ -39,11 +39,20 @@ import Testing
     #expect(result[1] == "另一段。")
 }
 
-@Test func kimiCodingPlanUsesItsOwnEndpointAndReadsFencedJSON() async throws {
-    let provider = ChatCompletionsProvider(model: .kimiCodingPlanChina, apiKey: "test-value", session: stubSession())
-    let rows = try TranslationText.segments(in: "A short sentence.\nAnother paragraph.")
+@Test(arguments: KimiCodingModel.allCases)
+func kimiCodingPlanUsesSelectedModelAndReadsFencedJSON(_ model: KimiCodingModel) async throws {
+    let provider = ChatCompletionsProvider(model: .kimiCodingPlanChina(model), apiKey: "test-value", session: stubSession())
+    let rows = try TranslationText.segments(in: "\(model.rawValue)\nAnother paragraph.")
     let result = try await provider.translate(rows)
     #expect(result == [0: "一个短句。", 1: "另一段。"])
+}
+
+@Test func codingPlanPermissionErrorIdentifiesSelectedModel() async throws {
+    let url = try #require(URL(string: "https://test.example/forbidden"))
+    let model = ChatModel(endpoint: url, id: KimiCodingModel.k3.rawValue, options: .kimiCodingPlan(.k3))
+    let provider = ChatCompletionsProvider(model: model, apiKey: "test-value", session: stubSession())
+    let rows = try TranslationText.segments(in: "Hello")
+    await #expect(throws: TranslationError.codingPlanForbidden(model: .k3)) { try await provider.translate(rows) }
 }
 
 @Test func rejectsMissingDuplicateAndTruncatedRows() async throws {
@@ -76,7 +85,12 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         do {
             let url = try #require(request.url)
-            let status = url.path == "/auth" ? 401 : 200
+            let status: Int
+            switch url.path {
+            case "/auth": status = 401
+            case "/forbidden": status = 403
+            default: status = 200
+            }
             if status == 200 { try validateRequest(url) }
             var output = [TranslationSegment(id: 1, text: "另一段。"), TranslationSegment(id: 0, text: "一个短句。")]
             if url.path == "/missing" { output.removeLast() }
@@ -135,9 +149,14 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
             #expect((fields["response_format"] as? [String: Any])?["type"] as? String == "json_schema")
             #expect(fields["thinking"] == nil)
         case "api.kimi.com":
+            let expected = try #require(rows.first.flatMap { KimiCodingModel(rawValue: $0.text) })
             #expect(url.path == "/coding/v1/chat/completions")
-            #expect(fields["model"] as? String == "k3.1-pro")
-            #expect(fields["reasoning_effort"] as? String == "low")
+            #expect(fields["model"] as? String == expected.rawValue)
+            if expected == .k27CodeHighSpeed {
+                #expect(fields["reasoning_effort"] == nil)
+            } else {
+                #expect(fields["reasoning_effort"] as? String == "low")
+            }
             #expect(fields["max_completion_tokens"] as? Int == 10_240)
             #expect(fields["response_format"] == nil)
             #expect(fields["thinking"] == nil)

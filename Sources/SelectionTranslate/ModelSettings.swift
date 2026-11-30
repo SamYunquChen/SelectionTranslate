@@ -2,13 +2,13 @@ import Foundation
 import Security
 import TranslationCore
 
-enum ModelChoice: String, CaseIterable {
+enum ModelChoice: String {
     case deepSeek, kimi
 
     var title: String {
         switch self {
         case .deepSeek: "DeepSeek V4.1 Flash"
-        case .kimi: "Kimi K3.1 Pro"
+        case .kimi: "Kimi"
         }
     }
 
@@ -19,13 +19,13 @@ enum ModelChoice: String, CaseIterable {
         }
     }
 
-    func provider(apiKey: String, kimiEndpoint: KimiAPIEndpoint) -> any TranslationProvider {
-        let model: ChatModel = self == .deepSeek ? .deepSeekFlash : kimiEndpoint.model
+    func provider(apiKey: String, kimiEndpoint: KimiAPIEndpoint, codingModel: KimiCodingModel) -> any TranslationProvider {
+        let model: ChatModel = self == .deepSeek ? .deepSeekFlash : kimiEndpoint.chatModel(codingModel: codingModel)
         return ChatCompletionsProvider(model: model, apiKey: apiKey)
     }
 }
 
-enum KimiAPIEndpoint: String, CaseIterable {
+enum KimiAPIEndpoint: String {
     case openPlatformChina, openPlatformInternational, codingPlanChina
 
     var title: String {
@@ -36,11 +36,11 @@ enum KimiAPIEndpoint: String, CaseIterable {
         }
     }
 
-    var model: ChatModel {
+    func chatModel(codingModel: KimiCodingModel) -> ChatModel {
         switch self {
         case .openPlatformChina: .kimiPro(mainland: true)
         case .openPlatformInternational: .kimiPro(mainland: false)
-        case .codingPlanChina: .kimiCodingPlanChina
+        case .codingPlanChina: .kimiCodingPlanChina(codingModel)
         }
     }
 }
@@ -60,17 +60,31 @@ struct ModelSettings {
             }
             return defaults.object(forKey: "kimiMainland") as? Bool == false ? .openPlatformInternational : .openPlatformChina
         }
-        nonmutating set { defaults.set(newValue.rawValue, forKey: "kimiEndpoint") }
+        nonmutating set {
+            // The previous version used one keychain account for the selected Kimi endpoint.
+            if defaults.string(forKey: "legacyKimiKeyEndpoint") == nil {
+                defaults.set(kimiEndpoint.rawValue, forKey: "legacyKimiKeyEndpoint")
+            }
+            defaults.set(newValue.rawValue, forKey: "kimiEndpoint")
+        }
     }
 
-    private func keyQuery(_ model: ModelChoice) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: Bundle.main.bundleIdentifier ?? "io.github.samyunquchen.selectiontranslate",
-         kSecAttrAccount as String: model.rawValue]
+    var kimiCodingModel: KimiCodingModel {
+        get { defaults.string(forKey: "kimiCodingModel").flatMap(KimiCodingModel.init(rawValue:)) ?? .k31Pro }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: "kimiCodingModel") }
     }
 
-    func key(for model: ModelChoice) throws -> String? {
-        var query = keyQuery(model)
+    private func keyQuery(_ model: ModelChoice, kimiEndpoint: KimiAPIEndpoint) -> [String: Any] {
+        let legacyEndpoint = defaults.string(forKey: "legacyKimiKeyEndpoint").flatMap(KimiAPIEndpoint.init(rawValue:))
+            ?? self.kimiEndpoint
+        let account = model == .kimi && kimiEndpoint != legacyEndpoint ? "kimi.\(kimiEndpoint.rawValue)" : model.rawValue
+        return [kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: Bundle.main.bundleIdentifier ?? "io.github.samyunquchen.selectiontranslate",
+                kSecAttrAccount as String: account]
+    }
+
+    func key(for model: ModelChoice, kimiEndpoint: KimiAPIEndpoint) throws -> String? {
+        var query = keyQuery(model, kimiEndpoint: kimiEndpoint)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -81,8 +95,8 @@ struct ModelSettings {
         return key
     }
 
-    func setKey(_ key: String, for model: ModelChoice) throws {
-        let query = keyQuery(model)
+    func setKey(_ key: String, for model: ModelChoice, kimiEndpoint: KimiAPIEndpoint) throws {
+        let query = keyQuery(model, kimiEndpoint: kimiEndpoint)
         let data = Data(key.utf8)
         var status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
@@ -93,8 +107,8 @@ struct ModelSettings {
         guard status == errSecSuccess else { throw KeychainError(status) }
     }
 
-    func removeKey(for model: ModelChoice) throws {
-        let status = SecItemDelete(keyQuery(model) as CFDictionary)
+    func removeKey(for model: ModelChoice, kimiEndpoint: KimiAPIEndpoint) throws {
+        let status = SecItemDelete(keyQuery(model, kimiEndpoint: kimiEndpoint) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status) }
     }
 

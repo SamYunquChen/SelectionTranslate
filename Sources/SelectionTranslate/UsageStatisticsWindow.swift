@@ -56,26 +56,27 @@ final class UsageStatisticsStore: ObservableObject {
 
 @MainActor
 final class UsageStatisticsWindow {
-    private let panel: NSPanel
+    private let window: NSWindow
 
     init(store: UsageStatisticsStore) {
         let contentSize = NSSize(width: 640, height: 460)
-        panel = NSPanel(contentRect: NSRect(origin: .zero, size: contentSize),
-                        styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
-        panel.title = "使用统计"
-        panel.isReleasedWhenClosed = false
-        panel.hidesOnDeactivate = false
-        panel.minSize = NSSize(width: 520, height: 300)
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: contentSize),
+                          styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.title = "使用统计"
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        window.minSize = NSSize(width: 520, height: 300)
         let host = NSHostingController(rootView: UsageStatisticsView(store: store))
         host.sizingOptions = []
-        panel.contentViewController = host
-        panel.setContentSize(contentSize)
+        window.contentViewController = host
+        window.setContentSize(contentSize)
     }
 
     func show() {
-        if !panel.isVisible { panel.center() }
+        if !window.isVisible { window.center() }
+        window.orderFrontRegardless()
         if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
-        panel.makeKeyAndOrderFront(nil)
+        window.makeKeyAndOrderFront(nil)
     }
 }
 

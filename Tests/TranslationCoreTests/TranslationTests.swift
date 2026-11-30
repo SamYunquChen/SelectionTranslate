@@ -39,6 +39,13 @@ import Testing
     #expect(result[1] == "另一段。")
 }
 
+@Test func kimiCodingPlanUsesItsOwnEndpointAndReadsFencedJSON() async throws {
+    let provider = ChatCompletionsProvider(model: .kimiCodingPlanChina, apiKey: "test-value", session: stubSession())
+    let rows = try TranslationText.segments(in: "A short sentence.\nAnother paragraph.")
+    let result = try await provider.translate(rows)
+    #expect(result == [0: "一个短句。", 1: "另一段。"])
+}
+
 @Test func rejectsMissingDuplicateAndTruncatedRows() async throws {
     let rows = try TranslationText.segments(in: "One\nTwo")
     for path in ["missing", "duplicate", "truncated"] {
@@ -76,9 +83,11 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
             if url.path == "/duplicate" { output[1] = output[0] }
             let entries = try JSONSerialization.jsonObject(with: JSONEncoder().encode(output))
             let content = try JSONSerialization.data(withJSONObject: ["translations": entries])
+            let json = String(decoding: content, as: UTF8.self)
+            let text = url.host == "api.kimi.com" ? "```json\n\(json)\n```" : json
             let response = try JSONSerialization.data(withJSONObject: ["choices": [[
                 "finish_reason": url.path == "/truncated" ? "length" : "stop",
-                "message": ["content": String(decoding: content, as: UTF8.self), "reasoning_content": "ignored"]
+                "message": ["content": text, "reasoning_content": "ignored"]
             ]]])
             let http = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil))
             client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
@@ -125,6 +134,14 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
             #expect(fields["reasoning_effort"] as? String == "low")
             #expect((fields["response_format"] as? [String: Any])?["type"] as? String == "json_schema")
             #expect(fields["thinking"] == nil)
+        case "api.kimi.com":
+            #expect(url.path == "/coding/v1/chat/completions")
+            #expect(fields["model"] as? String == "k3.1-pro")
+            #expect(fields["reasoning_effort"] as? String == "low")
+            #expect(fields["max_completion_tokens"] as? Int == 10_240)
+            #expect(fields["response_format"] == nil)
+            #expect(fields["thinking"] == nil)
+            #expect(request.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("SelectionTranslate/") == true)
         default:
             break
         }

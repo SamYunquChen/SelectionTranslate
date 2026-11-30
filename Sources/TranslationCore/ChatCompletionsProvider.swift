@@ -5,6 +5,7 @@ public struct ChatModel: Sendable {
         case jsonObject
         case deepSeek
         case kimi
+        case kimiCodingPlan
     }
 
     public let endpoint: URL
@@ -27,6 +28,11 @@ public struct ChatModel: Sendable {
         return ChatModel(endpoint: URL(string: "https://\(host)/v1/chat/completions")!,
                          id: "kimi-k3.1-pro", options: .kimi)
     }
+
+    public static let kimiCodingPlanChina = ChatModel(
+        endpoint: URL(string: "https://api.kimi.com/coding/v1/chat/completions")!,
+        id: "k3.1-pro", options: .kimiCodingPlan
+    )
 }
 
 public struct ChatCompletionsProvider: TranslationProvider {
@@ -44,14 +50,13 @@ public struct ChatCompletionsProvider: TranslationProvider {
         guard !segments.isEmpty else { return [:] }
         let (data, response) = try await session.data(for: makeRequest(segments), delegate: Self.redirects)
         guard let http = response as? HTTPURLResponse else { throw TranslationError.invalidResponse }
+        if case .kimiCodingPlan = model.options, http.statusCode == 403 { throw TranslationError.codingPlanForbidden }
         guard (200..<300).contains(http.statusCode) else { throw TranslationError.httpStatus(http.statusCode) }
         guard let answer = try? JSONDecoder().decode(ChatResponse.self, from: data),
               let choice = answer.choices.first else { throw TranslationError.invalidResponse }
         guard choice.finishReason == "stop" else { throw TranslationError.incompleteResponse }
-        guard let content = choice.message.content,
-              let output = try? JSONDecoder().decode(Output.self, from: Data(content.utf8)) else {
-            throw TranslationError.invalidResponse
-        }
+        guard let content = choice.message.content else { throw TranslationError.invalidResponse }
+        let output = try decodeOutput(content)
         let ids = Set(segments.map(\.id))
         var translations: [Int: String] = [:]
         for row in output.translations {
@@ -82,17 +87,37 @@ public struct ChatCompletionsProvider: TranslationProvider {
         case .deepSeek:
             body["thinking"] = ["type": "disabled"]
             body["max_tokens"] = 6_144
-        case .kimi:
+        case .kimi, .kimiCodingPlan:
             body["reasoning_effort"] = "low"
             body["max_completion_tokens"] = 10_240
-            body["response_format"] = Self.kimiResponseFormat
+            if case .kimi = model.options {
+                body["response_format"] = Self.kimiResponseFormat
+            } else {
+                body.removeValue(forKey: "response_format")
+            }
         }
         var request = URLRequest(url: model.endpoint, timeoutInterval: 90)
         request.httpMethod = "POST"
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if case .kimiCodingPlan = model.options {
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+            request.setValue("SelectionTranslate/\(version)", forHTTPHeaderField: "User-Agent")
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
+    }
+
+    private func decodeOutput(_ content: String) throws -> Output {
+        var json = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .kimiCodingPlan = model.options, json.hasSuffix("```"), let lineEnd = json.firstIndex(where: \.isNewline),
+           ["```json", "```"].contains(json[..<lineEnd].lowercased()) {
+            json = String(json[json.index(after: lineEnd)...].dropLast(3))
+        }
+        guard let output = try? JSONDecoder().decode(Output.self, from: Data(json.utf8)) else {
+            throw TranslationError.invalidResponse
+        }
+        return output
     }
 
     private static let session: URLSession = {

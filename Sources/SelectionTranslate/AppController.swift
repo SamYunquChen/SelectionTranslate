@@ -185,7 +185,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func present(_ text: String, model: ModelChoice) {
         window.present(text) { [settings] in
             guard let key = try settings.key(for: model) else { throw MissingKey(model: model) }
-            return model.provider(apiKey: key, kimiMainland: settings.kimiMainland)
+            return model.provider(apiKey: key, kimiEndpoint: settings.kimiEndpoint)
         }
     }
 
@@ -201,9 +201,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.informativeText = existing ? "已保存密钥。输入新值可以替换密钥。" : "输入 API 密钥。密钥存入 macOS 钥匙串。"
         let fieldWidth: CGFloat = 268
         let fieldHeight: CGFloat = 26
-        let regionHeight: CGFloat = model == .kimi ? 36 : 0
+        let endpointHeight: CGFloat = model == .kimi ? 36 : 0
         let testHeight: CGFloat = existing ? 74 : 0
-        let fieldY = regionHeight + testHeight
+        let fieldY = endpointHeight + testHeight
         // NSAlert sizes its accessory from its frame before the alert is shown.
         let accessory = NSView(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: fieldHeight + fieldY))
         let field = APIKeyField(frame: NSRect(x: 0, y: fieldY, width: fieldWidth, height: fieldHeight))
@@ -212,24 +212,31 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         field.autoresizingMask = [.width]
         accessory.addSubview(field)
 
-        let regions: NSPopUpButton?
+        let endpoints: NSPopUpButton?
         if model == .kimi {
             let popup = NSPopUpButton(frame: NSRect(x: 0, y: testHeight, width: fieldWidth, height: 26))
-            popup.addItems(withTitles: ["中国大陆 API", "国际 API"])
-            popup.selectItem(at: settings.kimiMainland ? 0 : 1)
+            for endpoint in KimiAPIEndpoint.allCases {
+                popup.addItem(withTitle: endpoint.title)
+                popup.item(withTitle: endpoint.title)?.representedObject = endpoint.rawValue
+            }
+            popup.selectItem(withTitle: settings.kimiEndpoint.title)
+            popup.setAccessibilityLabel("Kimi API 来源")
             popup.autoresizingMask = [.width]
             accessory.addSubview(popup)
-            regions = popup
+            endpoints = popup
         } else {
-            regions = nil
+            endpoints = nil
+        }
+        let selectedEndpoint = { [settings] in
+            (endpoints?.selectedItem?.representedObject as? String).flatMap(KimiAPIEndpoint.init(rawValue:))
+                ?? settings.kimiEndpoint
         }
         var apiTest: APIKeyTestView?
         if let storedKey {
             let view = APIKeyTestView(frame: NSRect(x: 0, y: 0, width: fieldWidth, height: testHeight)) {
                 let entered = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 let key = entered.isEmpty ? storedKey : try Self.validateKey(entered)
-                let mainland = regions?.indexOfSelectedItem == 0
-                return model.provider(apiKey: key, kimiMainland: mainland)
+                return model.provider(apiKey: key, kimiEndpoint: selectedEndpoint())
             }
             apiTest = view
             accessory.addSubview(view)
@@ -249,7 +256,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if !key.isEmpty {
                     try settings.setKey(Self.validateKey(key), for: model)
                 }
-                if let regions { settings.kimiMainland = regions.indexOfSelectedItem == 0 }
+                if endpoints != nil { settings.kimiEndpoint = selectedEndpoint() }
             case .alertThirdButtonReturn where existing:
                 try settings.removeKey(for: model)
             default:

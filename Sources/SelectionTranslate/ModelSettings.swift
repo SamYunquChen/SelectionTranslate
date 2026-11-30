@@ -19,9 +19,29 @@ enum ModelChoice: String, CaseIterable {
         }
     }
 
-    func provider(apiKey: String, kimiMainland: Bool) -> any TranslationProvider {
-        let model: ChatModel = self == .deepSeek ? .deepSeekFlash : .kimiPro(mainland: kimiMainland)
+    func provider(apiKey: String, kimiEndpoint: KimiAPIEndpoint) -> any TranslationProvider {
+        let model: ChatModel = self == .deepSeek ? .deepSeekFlash : kimiEndpoint.model
         return ChatCompletionsProvider(model: model, apiKey: apiKey)
+    }
+}
+
+enum KimiAPIEndpoint: String, CaseIterable {
+    case openPlatformChina, openPlatformInternational, codingPlanChina
+
+    var title: String {
+        switch self {
+        case .openPlatformChina: "中国大陆 · 开放平台"
+        case .openPlatformInternational: "国际 · 开放平台"
+        case .codingPlanChina: "中国大陆 · Coding Plan"
+        }
+    }
+
+    var model: ChatModel {
+        switch self {
+        case .openPlatformChina: .kimiPro(mainland: true)
+        case .openPlatformInternational: .kimiPro(mainland: false)
+        case .codingPlanChina: .kimiCodingPlanChina
+        }
     }
 }
 
@@ -33,9 +53,14 @@ struct ModelSettings {
         nonmutating set { defaults.set(newValue.rawValue, forKey: "model") }
     }
 
-    var kimiMainland: Bool {
-        get { defaults.object(forKey: "kimiMainland") as? Bool ?? true }
-        nonmutating set { defaults.set(newValue, forKey: "kimiMainland") }
+    var kimiEndpoint: KimiAPIEndpoint {
+        get {
+            if let saved = defaults.string(forKey: "kimiEndpoint"), let endpoint = KimiAPIEndpoint(rawValue: saved) {
+                return endpoint
+            }
+            return defaults.object(forKey: "kimiMainland") as? Bool == false ? .openPlatformInternational : .openPlatformChina
+        }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: "kimiEndpoint") }
     }
 
     private func keyQuery(_ model: ModelChoice) -> [String: Any] {

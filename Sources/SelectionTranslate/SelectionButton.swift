@@ -27,16 +27,43 @@ final class SelectionButton {
         content.layer?.borderColor = NSColor.separatorColor.cgColor
         panel.contentView = content
 
-        let button = OfferButton(title: "翻译", target: self, action: #selector(translate))
+        let button = OfferButton(title: "", target: self, action: #selector(translate))
         button.isBordered = false
-        button.font = .systemFont(ofSize: 13, weight: .semibold)
-        button.image = NSImage(systemSymbolName: "translate", accessibilityDescription: nil)
-        button.imagePosition = .imageLeading
         button.setAccessibilityLabel("翻译选中文字")
         button.toolTip = "翻译选中文字"
         button.frame = content.bounds
         button.autoresizingMask = [.width, .height]
         content.addSubview(button)
+
+        let label = NSTextField(labelWithString: "翻译")
+        label.font = .systemFont(ofSize: 13, weight: .semibold)
+        label.setAccessibilityElement(false)
+
+        let face = NSStackView()
+        face.orientation = .horizontal
+        face.alignment = .centerY
+        face.spacing = 6
+        if let symbol = NSImage(systemSymbolName: "translate", accessibilityDescription: nil)
+            ?? NSImage(systemSymbolName: "globe", accessibilityDescription: nil) {
+            let icon = NSImageView(image: symbol)
+            icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+            icon.imageScaling = .scaleProportionallyDown
+            icon.imageAlignment = .alignCenter
+            icon.contentTintColor = .labelColor
+            icon.setAccessibilityElement(false)
+            face.addArrangedSubview(icon)
+            NSLayoutConstraint.activate([
+                icon.widthAnchor.constraint(equalToConstant: 17),
+                icon.heightAnchor.constraint(equalToConstant: 17)
+            ])
+        }
+        face.addArrangedSubview(label)
+        face.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(face)
+        NSLayoutConstraint.activate([
+            face.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            face.centerYAnchor.constraint(equalTo: button.centerYAnchor)
+        ])
     }
 
     func show(_ candidate: SelectionMonitor.Candidate, near point: CGPoint) {
@@ -76,4 +103,8 @@ final class SelectionButton {
 
 private final class OfferButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point).map { _ in self }
+    }
 }

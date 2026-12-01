@@ -14,6 +14,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var usageWindow = UsageStatisticsWindow(store: usageStore)
     private let login = SMAppService.mainApp
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let statusMenu = NSMenu()
     private var permissionTimer: Timer?
     private var clipboardRequest: Task<Void, Never>?
     private var screenshotShortcut: GlobalShortcut?
@@ -55,7 +56,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func configureMenu() {
-        let menu = NSMenu()
+        let menu = statusMenu
         menu.delegate = self
         currentModelItem = menu.addItem(withTitle: currentModelTitle, action: nil, keyEquivalent: "")
         currentModelItem.isEnabled = false
@@ -115,10 +116,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         let quit = menu.addItem(withTitle: "退出划词翻译", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
-        statusItem.menu = menu
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(statusItemClicked(_:))
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         updateModelMenuChecks()
         updateReasoningMenu()
         updateModelIcon()
+    }
+
+    @objc private func statusItemClicked(_ button: NSStatusBarButton) {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            translateScreenshot()
+            return
+        }
+        button.highlight(true)
+        defer { button.highlight(false) }
+        let edge = button.isFlipped ? button.bounds.maxY : button.bounds.minY
+        statusMenu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: edge), in: button)
     }
 
     @discardableResult
@@ -253,7 +267,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         image.isTemplate = true
         statusItem.button?.image = image
-        statusItem.button?.toolTip = "划词翻译 · \(currentModelTitle)"
+        statusItem.button?.toolTip = "划词翻译 · \(currentModelTitle) · 右键截图翻译"
         statusItem.button?.setAccessibilityLabel("划词翻译，\(currentModelTitle)")
     }
 

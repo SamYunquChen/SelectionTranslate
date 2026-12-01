@@ -20,10 +20,16 @@ final class SelectionMonitor {
     private var pendingProbe: Task<Void, Never>?
     private var mouseDown: CGPoint?
     private var didDrag = false
-    private var hotKey: EventHotKeyRef?
-    private var hotKeyHandler: EventHandlerRef?
+    private var shortcut: GlobalShortcut?
+    var isSuspended = false {
+        didSet {
+            mouseDown = nil
+            didDrag = false
+            cancelOffer()
+        }
+    }
 
-    var shortcutIsRegistered: Bool { hotKey != nil }
+    var shortcutIsRegistered: Bool { shortcut != nil }
 
     func start() {
         guard monitors.isEmpty else { return }
@@ -42,7 +48,9 @@ final class SelectionMonitor {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.cancelOffer() }
         }
-        registerShortcut()
+        shortcut = GlobalShortcut(shortcut: .translateSelection, action: .selection) { [weak self] in
+            self?.translateSelection()
+        }
     }
 
     func stop() {
@@ -50,16 +58,15 @@ final class SelectionMonitor {
         monitors.removeAll()
         if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
         activationObserver = nil
-        if let hotKey { UnregisterEventHotKey(hotKey) }
-        if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
-        hotKey = nil
-        hotKeyHandler = nil
+        shortcut?.unregister()
+        shortcut = nil
         mouseDown = nil
         didDrag = false
         cancelOffer()
     }
 
     private func handle(_ event: NSEvent) {
+        guard !isSuspended else { return }
         switch event.type {
         case .leftMouseDown:
             cancelOffer()
@@ -123,6 +130,7 @@ final class SelectionMonitor {
     }
 
     private func translateSelection() {
+        guard !isSuspended else { return }
         let startedAt = DispatchTime.now()
         cancelOffer()
         guard let source = frontmostSource() else { return }
@@ -164,21 +172,5 @@ final class SelectionMonitor {
     private static func anchorForBounds(_ rect: CGRect) -> CGPoint {
         let point = quartzPoint(CGPoint(x: rect.maxX, y: rect.maxY))
         return NSScreen.screens.contains(where: { $0.frame.contains(point) }) ? point : NSEvent.mouseLocation
-    }
-
-    private func registerShortcut() {
-        guard hotKeyHandler == nil else { return }
-        var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let target = GetApplicationEventTarget()
-        let handler = InstallEventHandler(target, { _, _, context in
-            guard let context else { return OSStatus(eventNotHandledErr) }
-            MainActor.assumeIsolated {
-                Unmanaged<SelectionMonitor>.fromOpaque(context).takeUnretainedValue().translateSelection()
-            }
-            return noErr
-        }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
-        guard handler == noErr else { return }
-        let id = EventHotKeyID(signature: OSType(0x53544C54), id: 1)
-        RegisterEventHotKey(UInt32(kVK_ANSI_T), UInt32(optionKey | shiftKey), id, target, 0, &hotKey)
     }
 }

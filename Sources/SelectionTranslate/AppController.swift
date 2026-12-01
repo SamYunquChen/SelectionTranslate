@@ -16,11 +16,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private var permissionTimer: Timer?
     private var clipboardRequest: Task<Void, Never>?
+    private var screenshotShortcut: GlobalShortcut?
+    private var capturingScreenshot = false
+    private var editingScreenshotShortcut = false
     private var monitoring = false
     private var promptedForAccessibility = false
     private var permissionItem: NSMenuItem!
     private var loginItem: NSMenuItem!
     private var shortcutItem: NSMenuItem!
+    private var screenshotItem: NSMenuItem!
+    private var screenshotShortcutItem: NSMenuItem!
     private var credentialsItem: NSMenuItem!
     private var currentModelItem: NSMenuItem!
     private var brandItems: [ModelChoice: NSMenuItem] = [:]
@@ -30,6 +35,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureMenu()
+        if let shortcut = settings.screenshotShortcut { _ = registerScreenshotShortcut(shortcut) }
         monitor.onOffer = { [weak self] candidate, point in self?.offer.show(candidate, near: point) }
         monitor.onDismiss = { [weak self] in self?.offer.hide() }
         monitor.onTranslate = { [weak self] candidate, startedAt in self?.translate(candidate, startedAt: startedAt) }
@@ -45,6 +51,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
         monitor.stop()
+        screenshotShortcut?.unregister()
     }
 
     private func configureMenu() {
@@ -93,9 +100,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         credentialsItem.target = self
         let copy = menu.addItem(withTitle: "翻译剪贴板", action: #selector(translateClipboard), keyEquivalent: "")
         copy.target = self
+        screenshotItem = menu.addItem(withTitle: "截图翻译…", action: #selector(translateScreenshot), keyEquivalent: "")
+        screenshotItem.target = self
         let usage = menu.addItem(withTitle: "使用统计…", action: #selector(showUsageStatistics), keyEquivalent: "")
         usage.target = self
         shortcutItem = menu.addItem(withTitle: "翻译选区快捷键  ⌥⇧T", action: nil, keyEquivalent: "")
+        screenshotShortcutItem = menu.addItem(withTitle: "设置截图快捷键…", action: #selector(configureScreenshotShortcut), keyEquivalent: "")
+        screenshotShortcutItem.target = self
         menu.addItem(.separator())
         permissionItem = menu.addItem(withTitle: "开启辅助功能权限…", action: #selector(openAccessibility), keyEquivalent: "")
         permissionItem.target = self
@@ -129,6 +140,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitor.cancelOffer()
         updateMonitoring()
         shortcutItem.title = monitor.shortcutIsRegistered ? "翻译选区快捷键  ⌥⇧T" : "翻译选区快捷键未启用"
+        if let shortcut = settings.screenshotShortcut {
+            screenshotItem.title = screenshotShortcut == nil ? "截图翻译…" : "截图翻译…  \(shortcut.label)"
+            screenshotShortcutItem.title = screenshotShortcut == nil ? "设置截图快捷键（未启用）…" : "设置截图快捷键…"
+        } else {
+            screenshotItem.title = "截图翻译…"
+            screenshotShortcutItem.title = "设置截图快捷键…"
+        }
         loginItem.title = login.status == .requiresApproval ? "在系统设置中允许自动启动…" : "登录时自动启动"
         loginItem.state = login.status == .enabled ? .on : .off
         updateModelMenuChecks()
@@ -189,7 +207,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var currentMenuModel: MenuModelChoice {
-        switch settings.model {
+        menuModel(for: settings.model)
+    }
+
+    private func menuModel(for brand: ModelChoice) -> MenuModelChoice {
+        switch brand {
         case .deepSeek: return .deepSeek
         case .kimi:
             let endpoint = settings.kimiEndpoint
@@ -294,7 +316,109 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func translateScreenshot() {
+        guard !capturingScreenshot, !editingScreenshotShortcut else { return }
+        capturingScreenshot = true
+        monitor.isSuspended = true
+        window.dismiss()
+        let pendingClipboard = clipboardRequest
+        pendingClipboard?.cancel()
+        clipboardRequest = nil
+        let choice = menuModel(for: settings.screenshotModel)
+        Task {
+            defer {
+                capturingScreenshot = false
+                monitor.isSuspended = false
+            }
+            await pendingClipboard?.value
+            // Give the menu and translation panel time to leave the screen before selecting a region.
+            try? await Task.sleep(for: .milliseconds(180))
+            do {
+                guard let png = try await ScreenCapture.selectRegion(), let model = choice.chatModel else { return }
+                window.presentScreenshot(png, startedAt: .now(), onFirstDisplay: recordFirstDisplay(host: model.apiHost, modelID: model.id),
+                                         provider: apiProvider(for: choice, model: model))
+            } catch ScreenCapture.Failure.permissionRequired {
+                let alert = NSAlert()
+                alert.messageText = "开启屏幕录制权限"
+                alert.informativeText = "请在「系统设置 → 隐私与安全性 → 屏幕录制」中允许划词翻译，再重试截图。根据 macOS 版本，该设置也可能叫「屏幕与系统音频录制」。"
+                alert.addButton(withTitle: "打开系统设置")
+                alert.addButton(withTitle: "稍后")
+                activate()
+                if alert.runModal() == .alertFirstButtonReturn,
+                   let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                    NSWorkspace.shared.open(url)
+                }
+            } catch {
+                showMessage(error.localizedDescription)
+            }
+        }
+    }
+
+    @objc private func configureScreenshotShortcut() {
+        guard !editingScreenshotShortcut, !capturingScreenshot else { return }
+        editingScreenshotShortcut = true
+        monitor.isSuspended = true
+        defer {
+            editingScreenshotShortcut = false
+            monitor.isSuspended = false
+        }
+
+        var candidate = settings.screenshotShortcut
+        let alert = NSAlert()
+        alert.messageText = "设置截图快捷键"
+        alert.informativeText = "按下组合键或 F1–F20，再点保存。"
+        let label = NSTextField(labelWithString: candidate?.label ?? "未设置")
+        label.frame = NSRect(x: 0, y: 0, width: 248, height: 26)
+        label.font = .systemFont(ofSize: 15, weight: .semibold)
+        label.setAccessibilityLabel("当前截图快捷键")
+        alert.accessoryView = label
+        alert.addButton(withTitle: "保存")
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "清除快捷键")
+        alert.layout()
+        let dialog = alert.window
+        let recorder = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let captured = MainActor.assumeIsolated {
+                guard event.window === dialog, let shortcut = Shortcut(event: event) else { return false }
+                candidate = shortcut
+                label.stringValue = shortcut.label
+                return true
+            }
+            return captured ? nil : event
+        }
+        activate()
+        let result = alert.runModal()
+        if let recorder { NSEvent.removeMonitor(recorder) }
+        switch result {
+        case .alertFirstButtonReturn:
+            guard let candidate else { return }
+            if let existing = settings.screenshotShortcut, existing.matches(candidate), screenshotShortcut != nil { return }
+            if registerScreenshotShortcut(candidate) {
+                settings.screenshotShortcut = candidate
+            } else {
+                showMessage("无法启用这个快捷键。", details: "请选择另一个组合键。")
+            }
+        case .alertThirdButtonReturn:
+            screenshotShortcut?.unregister()
+            screenshotShortcut = nil
+            settings.screenshotShortcut = nil
+        default:
+            break
+        }
+    }
+
+    private func registerScreenshotShortcut(_ shortcut: Shortcut) -> Bool {
+        guard !shortcut.matches(.translateSelection),
+              let registration = GlobalShortcut(shortcut: shortcut, action: .screenshot, onPress: { [weak self] in
+                  self?.translateScreenshot()
+              }) else { return false }
+        screenshotShortcut?.unregister()
+        screenshotShortcut = registration
+        return true
+    }
+
     private func translate(_ candidate: SelectionMonitor.Candidate, startedAt: DispatchTime) {
+        guard !capturingScreenshot else { return }
         monitor.cancelOffer()
         clipboardRequest?.cancel()
         clipboardRequest = nil
@@ -315,9 +439,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func present(_ text: String, model choice: MenuModelChoice, startedAt: DispatchTime) {
-        let recordUsage: @Sendable (APIUsageSample) async -> Void = { [usageStore] sample in
-            await usageStore.record(sample)
-        }
         let host: String
         let modelID: String
         let provider: () throws -> any TranslationProvider
@@ -325,23 +446,37 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             host = model.service.usageID
             modelID = model.rawValue
             let effort = settings.reasoningEffort(for: model)
+            let recordUsage = self.recordUsage
             provider = { SubscriptionTranslationProvider(model: model, reasoningEffort: effort, recordUsage: recordUsage) }
         } else if let model = choice.chatModel {
             host = model.apiHost
             modelID = model.id
-            let brand: ModelChoice = choice == .deepSeek ? .deepSeek : .kimi
-            let endpoint = choice.kimiEndpoint ?? settings.kimiEndpoint
-            let effort = settings.reasoningEffort(for: model)
-            provider = { [settings] in
-                guard let key = try settings.key(for: brand, kimiEndpoint: endpoint) else { throw MissingKey(model: brand) }
-                return ChatCompletionsProvider(model: model, apiKey: key, reasoningEffort: effort, recordUsage: recordUsage)
-            }
+            provider = apiProvider(for: choice, model: model)
         } else {
             return
         }
-        window.present(text, startedAt: startedAt, onFirstDisplay: { [usageStore] duration in
+        window.present(text, startedAt: startedAt, onFirstDisplay: recordFirstDisplay(host: host, modelID: modelID), provider: provider)
+    }
+
+    private var recordUsage: @Sendable (APIUsageSample) async -> Void {
+        { [usageStore] sample in await usageStore.record(sample) }
+    }
+
+    private func apiProvider(for choice: MenuModelChoice, model: ChatModel) -> () throws -> ChatCompletionsProvider {
+        let brand: ModelChoice = choice == .deepSeek ? .deepSeek : .kimi
+        let endpoint = choice.kimiEndpoint ?? settings.kimiEndpoint
+        let effort = settings.reasoningEffort(for: model)
+        let recordUsage = self.recordUsage
+        return { [settings] in
+            guard let key = try settings.key(for: brand, kimiEndpoint: endpoint) else { throw MissingKey(model: brand) }
+            return ChatCompletionsProvider(model: model, apiKey: key, reasoningEffort: effort, recordUsage: recordUsage)
+        }
+    }
+
+    private func recordFirstDisplay(host: String, modelID: String) -> (UInt64) -> Void {
+        { [usageStore] duration in
             usageStore.recordFirstDisplay(apiHost: host, modelID: modelID, durationNanoseconds: duration)
-        }, provider: provider)
+        }
     }
 
     @objc private func showUsageStatistics() {

@@ -46,6 +46,8 @@ public enum TranslationError: LocalizedError, Equatable {
     case invalidResponse
     case incompleteResponse
     case wordLookupUnavailable
+    case noEnglishInScreenshot
+    case screenshotTooLarge
     case codingPlanForbidden(model: KimiCodingModel)
     case httpStatus(Int)
 
@@ -55,6 +57,8 @@ public enum TranslationError: LocalizedError, Equatable {
         case .invalidResponse: return "模型返回了无法解析的结果。"
         case .incompleteResponse: return "模型返回的译文不完整，可以重试。"
         case .wordLookupUnavailable: return "当前服务不支持查词。"
+        case .noEnglishInScreenshot: return "截图中没有找到可翻译的英文。"
+        case .screenshotTooLarge: return "截图过大，请缩小框选范围后重试。"
         case .codingPlanForbidden(let model):
             return "Kimi Coding Plan 拒绝访问（403）。请检查订阅是否有效并包含 \(model.title)。"
         case .httpStatus(401), .httpStatus(403): return "API 授权失败，请检查密钥来源和所选 API。"

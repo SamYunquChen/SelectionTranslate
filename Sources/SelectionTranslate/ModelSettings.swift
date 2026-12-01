@@ -42,7 +42,24 @@ struct ModelSettings {
 
     var model: ModelChoice {
         get { defaults.string(forKey: "model").flatMap(ModelChoice.init(rawValue:)) ?? .deepSeek }
-        nonmutating set { defaults.set(newValue.rawValue, forKey: "model") }
+        nonmutating set {
+            let api = newValue == .deepSeek || newValue == .kimi ? newValue : model
+            if api == .deepSeek || api == .kimi { defaults.set(api.rawValue, forKey: "lastAPIModel") }
+            defaults.set(newValue.rawValue, forKey: "model")
+        }
+    }
+
+    var screenshotModel: ModelChoice {
+        if model == .deepSeek || model == .kimi { return model }
+        return defaults.string(forKey: "lastAPIModel") == ModelChoice.kimi.rawValue ? .kimi : .deepSeek
+    }
+
+    var screenshotShortcut: Shortcut? {
+        get {
+            guard let data = defaults.data(forKey: "screenshotShortcut") else { return nil }
+            return try? JSONDecoder().decode(Shortcut.self, from: data)
+        }
+        nonmutating set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "screenshotShortcut") }
     }
 
     var kimiEndpoint: KimiAPIEndpoint {

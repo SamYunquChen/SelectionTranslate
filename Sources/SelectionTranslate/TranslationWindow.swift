@@ -10,6 +10,7 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
     private let defaults = UserDefaults.standard
     private var work: Task<Void, Never>?
     private var providerFactory: (() throws -> any TranslationProvider)?
+    private var recognize: (() async throws -> (String, ChatCompletionsProvider))?
     private var firstDisplay: (startedAt: DispatchTime, record: (UInt64) -> Void)?
     private var clickMonitors: [Any] = []
 
@@ -35,14 +36,38 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
 
     func present(_ text: String, startedAt: DispatchTime, onFirstDisplay: @escaping (UInt64) -> Void,
                  provider: @escaping () throws -> any TranslationProvider) {
-        work?.cancel()
+        reset(title: "划词翻译", startedAt: startedAt, onFirstDisplay: onFirstDisplay)
         providerFactory = provider
+        prepare(text)
+        showPanel()
+    }
+
+    func presentScreenshot(_ png: Data, startedAt: DispatchTime, onFirstDisplay: @escaping (UInt64) -> Void,
+                           provider: @escaping () throws -> ChatCompletionsProvider) {
+        reset(title: "截图翻译", startedAt: startedAt, onFirstDisplay: onFirstDisplay)
+        recognize = {
+            let api = try provider()
+            return (try await api.recognizeScreenshot(png), api)
+        }
+        recognizeScreenshot()
+        showPanel()
+    }
+
+    private func reset(title: String, startedAt: DispatchTime, onFirstDisplay: @escaping (UInt64) -> Void) {
+        work?.cancel()
+        work = nil
+        recognize = nil
+        providerFactory = nil
         firstDisplay = (startedAt, onFirstDisplay)
+        panel.title = title
         document.rows = []
         document.entry = nil
-        document.word = TranslationText.singleEnglishWord(in: text)
+        document.word = nil
         document.documentID = UUID()
+    }
 
+    private func prepare(_ text: String) {
+        document.word = TranslationText.singleEnglishWord(in: text)
         do {
             if document.word == nil {
                 let segments = try TranslationText.segments(in: text)
@@ -52,7 +77,9 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         } catch {
             document.phase = .failed(error.localizedDescription, canRetry: false)
         }
+    }
 
+    private func showPanel() {
         if !panel.isVisible {
             let mouse = NSEvent.mouseLocation
             if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main {
@@ -70,6 +97,29 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         monitorOutsideClicks()
     }
 
+    private func recognizeScreenshot() {
+        guard let recognize else { return }
+        work?.cancel()
+        document.phase = .recognizing
+        work = Task { [weak self] in
+            do {
+                let (text, provider) = try await recognize()
+                try Task.checkCancellation()
+                guard let self else { return }
+                self.work = nil
+                self.recognize = nil
+                self.providerFactory = { provider }
+                self.prepare(text)
+            } catch {
+                guard !Task.isCancelled else { return }
+                let recognitionError = error as? TranslationError
+                let canRetry = recognitionError != .noEnglishInScreenshot && recognitionError != .screenshotTooLarge
+                if !canRetry { self?.recognize = nil }
+                self?.document.phase = .failed(Self.failureMessage(error), canRetry: canRetry)
+            }
+        }
+    }
+
     func dismiss() {
         if panel.isVisible { panel.close() }
     }
@@ -84,6 +134,7 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         clickMonitors.removeAll()
         work?.cancel()
         work = nil
+        recognize = nil
         providerFactory = nil
         firstDisplay = nil
         document.rows = []
@@ -148,17 +199,16 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
                 self?.document.phase = .finished
             } catch {
                 guard !Task.isCancelled else { return }
-                let message: String
-                if let networkError = error as? URLError, networkError.code == .timedOut {
-                    message = "模型响应超时，可以重试。"
-                } else if error is URLError {
-                    message = "无法连接模型服务，请检查网络连接后重试。"
-                } else {
-                    message = error.localizedDescription
-                }
-                self?.document.phase = .failed(message, canRetry: true)
+                self?.document.phase = .failed(Self.failureMessage(error), canRetry: true)
             }
         }
+    }
+
+    private static func failureMessage(_ error: Error) -> String {
+        if let networkError = error as? URLError {
+            return networkError.code == .timedOut ? "模型响应超时，可以重试。" : "无法连接模型服务，请检查网络连接后重试。"
+        }
+        return error.localizedDescription
     }
 
     private func display(_ segment: TranslationSegment, in documentID: UUID) {
@@ -169,14 +219,14 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
 
     private func cancel() {
         work?.cancel()
-        document.phase = .cancelled
+        document.phase = .cancelled(whileRecognizing: recognize != nil)
     }
 
     private func retry() {
         if let firstDisplay {
             self.firstDisplay = (.now(), firstDisplay.record)
         }
-        translatePending()
+        if recognize != nil { recognizeScreenshot() } else { translatePending() }
     }
 
     private func translationDidAppear(in documentID: UUID) {
@@ -196,10 +246,11 @@ private final class TranslationDocument: ObservableObject {
     }
 
     enum Phase {
+        case recognizing
         case translating
         case finished
         case failed(String, canRetry: Bool)
-        case cancelled
+        case cancelled(whileRecognizing: Bool)
     }
 
     @Published var rows: [Row] = []
@@ -224,7 +275,7 @@ private struct ComparisonView: View {
                         onTranslationShown(documentID)
                     }
                     .id(documentID)
-                } else {
+                } else if !document.rows.isEmpty {
                     LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                         Section {
                             ForEach(document.rows) { row in
@@ -278,14 +329,20 @@ private struct ComparisonView: View {
 
     @ViewBuilder private var statusBar: some View {
         switch document.phase {
+        case .recognizing:
+            footer("正在识别截图…", spinning: true, actionTitle: "取消", action: onCancel)
         case .translating:
             footer(document.word != nil ? "正在查词…" : "正在翻译 · \(document.rows.filter { $0.translation != nil }.count)/\(document.rows.count)",
                    spinning: true, actionTitle: "取消", action: onCancel)
         case .failed(let message, let canRetry):
             footer(message, actionTitle: canRetry ? "重试" : nil, action: onRetry)
-        case .cancelled:
-            footer(document.word != nil ? "查词已取消" : "翻译已取消",
-                   actionTitle: document.word != nil ? "重新查词" : "继续翻译", action: onRetry)
+        case .cancelled(let whileRecognizing):
+            if whileRecognizing {
+                footer("截图识别已取消", actionTitle: "重新识别", action: onRetry)
+            } else {
+                footer(document.word != nil ? "查词已取消" : "翻译已取消",
+                       actionTitle: document.word != nil ? "重新查词" : "继续翻译", action: onRetry)
+            }
         case .finished:
             EmptyView()
         }

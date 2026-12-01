@@ -116,6 +116,26 @@ func codingPlanDisablesReasoningOnlyWhenTheModelStaysSelected(_ model: KimiCodin
     await #expect(throws: TranslationError.codingPlanForbidden(model: .k3)) { try await provider.translate(rows) }
 }
 
+@Test func screenshotUsesMultimodalInputAndAccountsForTokens() async throws {
+    let usage = UsageSamples()
+    for model in [ChatModel.deepSeekFlash, .kimiPro(mainland: true), .kimiPro(mainland: false), .kimiCodingPlanChina(.k31Pro)] {
+        let provider = ChatCompletionsProvider(model: model, apiKey: "test-value", session: stubSession(), recordUsage: { sample in
+            await usage.append(sample)
+        })
+        let text = try await provider.recognizeScreenshot(sampleScreenshot)
+        #expect(text == "First line.\nSecond paragraph.")
+        #expect(try TranslationText.segments(in: text).map(\.text) == ["First line.", "Second paragraph."])
+    }
+    #expect(await usage.samples.map(\.tokens) == [256, 256, 256, 256])
+}
+
+@Test func screenshotWithoutEnglishReportsAnEmptySelection() async throws {
+    let url = try #require(URL(string: "https://test.example/screenshot-empty"))
+    let model = ChatModel(endpoint: url, id: "sample", options: .deepSeek)
+    let provider = ChatCompletionsProvider(model: model, apiKey: "test-value", session: stubSession())
+    await #expect(throws: TranslationError.noEnglishInScreenshot) { try await provider.recognizeScreenshot(sampleScreenshot) }
+}
+
 @Test func rejectsMissingDuplicateAndTruncatedRows() async throws {
     let rows = try TranslationText.segments(in: "One\nTwo")
     for path in ["missing", "duplicate", "truncated"] {
@@ -200,6 +220,8 @@ private func stubSession() -> URLSession {
     return URLSession(configuration: config)
 }
 
+private let sampleScreenshot = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1kAAAAASUVORK5CYII=")!
+
 private final class CompletionStub: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -222,7 +244,7 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
             case "/forbidden": status = 403
             default: status = 200
             }
-            if status == 200 { try validateRequest(url) }
+            let isScreenshot = status == 200 ? try validateRequest(url) : false
             var output = [TranslationSegment(id: 1, text: "另一段。"), TranslationSegment(id: 0, text: "一个短句。")]
             if url.path == "/missing" { output.removeLast() }
             if url.path == "/duplicate" { output[1] = output[0] }
@@ -230,7 +252,10 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
             let content = try JSONSerialization.data(withJSONObject: ["translations": entries])
             let json = String(decoding: content, as: UTF8.self)
             let text: String
-            if url.path == "/word-entry" {
+            if isScreenshot {
+                let json = url.path == "/screenshot-empty" ? #"{"text":""}"# : #"{"text":" First line.\nSecond paragraph. "}"#
+                text = url.host == "api.kimi.com" ? "```json\n\(json)\n```" : json
+            } else if url.path == "/word-entry" {
                 text = #"""
                 {"britishIPA":"/ˈsʌfɪks/","senses":[
                   {"partOfSpeech":"名词","translations":["后缀","词尾"],"definition":"构词时附加在词干末尾的成分。",
@@ -246,6 +271,7 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
                 "finish_reason": truncated ? "length" : "stop",
                 "message": ["content": text, "reasoning_content": "ignored"]
             ]]]
+            if isScreenshot { body["usage"] = ["total_tokens": 256] }
             switch url.path {
             case "/usage-total", "/word-entry": body["usage"] = ["total_tokens": 120, "prompt_tokens": 40, "completion_tokens": 50]
             case "/usage-sum": body["usage"] = ["prompt_tokens": 40, "completion_tokens": 50]
@@ -280,7 +306,7 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    private func validateRequest(_ url: URL) throws {
+    private func validateRequest(_ url: URL) throws -> Bool {
         #expect(request.httpMethod == "POST")
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-value")
         let data: Data
@@ -300,9 +326,27 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
             data = body
         }
         let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let messages = try #require(fields["messages"] as? [[String: String]])
-        #expect(messages.map { $0["role"] } == ["system", "user"])
-        let source = try #require(messages.last?["content"])
+        let messages = try #require(fields["messages"] as? [[String: Any]])
+        #expect(messages.compactMap { $0["role"] as? String } == ["system", "user"])
+        if let parts = messages.last?["content"] as? [[String: Any]] {
+            #expect(parts.compactMap { $0["type"] as? String } == ["text", "image_url"])
+            #expect(parts.first?["text"] as? String != nil)
+            #expect((parts.last?["image_url"] as? [String: String])?["url"] == "data:image/png;base64,\(sampleScreenshot.base64EncodedString())")
+            #expect(fields["stream"] as? Bool == false)
+            let format = fields["response_format"] as? [String: Any]
+            switch url.host {
+            case "api.moonshot.cn", "api.moonshot.ai":
+                #expect(fields["model"] as? String == "kimi-k3.1-pro")
+                #expect((format?["json_schema"] as? [String: Any])?["name"] as? String == "screenshot_text")
+            case "api.kimi.com":
+                #expect(fields["model"] as? String == "k3.1-pro")
+                #expect(format == nil)
+            default:
+                #expect(format?["type"] as? String == "json_object")
+            }
+            return true
+        }
+        let source = try #require(messages.last?["content"] as? String)
         if url.path == "/word-entry" {
             #expect(try JSONDecoder().decode([String: String].self, from: Data(source.utf8)) == ["word": "Suffix"])
             let format = try #require(fields["response_format"] as? [String: Any])
@@ -314,7 +358,7 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
             let item = try #require(senses["items"] as? [String: Any])
             #expect((item["required"] as? [String])?.contains("translations") == true)
             #expect(fields["stream"] as? Bool == false)
-            return
+            return false
         }
         let rows = try JSONDecoder().decode([TranslationSegment].self, from: Data(source.utf8))
         #expect(rows.map(\.id) == [0, 1])
@@ -348,5 +392,6 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
         default:
             break
         }
+        return false
     }
 }

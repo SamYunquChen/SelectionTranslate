@@ -97,6 +97,21 @@ public struct SubscriptionTranslationProvider: TranslationProvider {
         _ = try await translate(segments, onSegment: onSegment)
     }
 
+    public func lookupWord(_ word: String) async throws -> WordEntry {
+        let cli = try LocalCLI(executable: model.service.executable)
+        let prompt = try WordLookupOutput.request(word)
+        let content: String
+        switch model.service {
+        case .codex:
+            let codex = CodexTranslation(model: model, effort: effort, recordUsage: recordUsage)
+            content = try await codex.complete(prompt, using: cli)
+        case .claude:
+            try await model.service.checkLogin(using: cli)
+            content = try await completeWithClaude(prompt, using: cli)
+        }
+        return try WordLookupOutput.decode(content)
+    }
+
     private func translate(_ segments: [TranslationSegment],
                            onSegment: @Sendable (TranslationSegment) async -> Void) async throws -> [TranslationSegment] {
         guard !segments.isEmpty else { return [] }
@@ -111,25 +126,38 @@ public struct SubscriptionTranslationProvider: TranslationProvider {
 
     private func translateWithClaude(_ segments: [TranslationSegment], using cli: LocalCLI,
                                      onSegment: @Sendable (TranslationSegment) async -> Void) async throws -> [TranslationSegment] {
-        let json = try JSONEncoder().encode(segments)
         var output = TranslationOutputStream(segments: segments)
         var rows: [TranslationSegment] = []
+        let content = try await completeWithClaude(TranslationOutput.request(segments), using: cli) { delta in
+            for row in try output.append(delta) {
+                rows.append(row)
+                await onSegment(row)
+            }
+        }
+        for row in try output.finish(finalText: content) {
+            rows.append(row)
+            await onSegment(row)
+        }
+        return rows
+    }
+
+    private func completeWithClaude(_ prompt: ModelTextRequest, using cli: LocalCLI,
+                                    onDelta: (String) async throws -> Void = { _ in }) async throws -> String {
+        var streamedText = ""
         var finalText: String?
         var tokens: UInt64?
         var completed = false
         var failure: LocalCLIError?
 
         do {
-            let status = try await cli.run(claudeArguments, input: json) { line in
+            let status = try await cli.run(claudeArguments(instructions: prompt.instructions), input: prompt.input) { line in
                 guard let event = try? JSONDecoder().decode(OutputEvent.self, from: Data(line.utf8)) else { return }
                 if let reported = event.usage?.total { tokens = reported }
                 switch event.type {
                 case "stream_event" where event.event?.delta?.type == "text_delta":
                     if let delta = event.event?.delta?.text {
-                        for row in try output.append(delta) {
-                            rows.append(row)
-                            await onSegment(row)
-                        }
+                        streamedText += delta
+                        try await onDelta(delta)
                     }
                 case "result":
                     completed = event.isError != true && event.subtype == "success"
@@ -144,23 +172,19 @@ public struct SubscriptionTranslationProvider: TranslationProvider {
                 }
             }
             guard status == 0, completed else { throw failure ?? .remoteFailure(model.title) }
-            for row in try output.finish(finalText: finalText) {
-                rows.append(row)
-                await onSegment(row)
-            }
         } catch {
             await recordUsage?(APIUsageSample(apiHost: model.service.usageID, modelID: model.rawValue, tokens: tokens))
             throw error
         }
         await recordUsage?(APIUsageSample(apiHost: model.service.usageID, modelID: model.rawValue, tokens: tokens))
-        return rows
+        return finalText ?? streamedText
     }
 
-    private var claudeArguments: [String] {
+    private func claudeArguments(instructions: String) -> [String] {
         ["-p", "--restricted", "--no-session-persistence", "--tools", "", "--disable-slash-commands",
          "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
          "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-         "--system-prompt", TranslationOutput.instructions, "--model", model.rawValue, "--effort", effort.rawValue]
+         "--system-prompt", instructions, "--model", model.rawValue, "--effort", effort.rawValue]
     }
 
     private struct OutputEvent: Decodable {

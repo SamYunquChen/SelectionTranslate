@@ -7,13 +7,34 @@ struct CodexTranslation {
 
     func translate(_ segments: [TranslationSegment], using cli: LocalCLI,
                    onSegment: @Sendable (TranslationSegment) async -> Void) async throws -> [TranslationSegment] {
-        let input = String(decoding: try JSONEncoder().encode(segments), as: UTF8.self)
         var output = TranslationOutputStream(segments: segments)
         var rows: [TranslationSegment] = []
+        var activeItem: String?
+        let content = try await complete(TranslationOutput.request(segments), using: cli) { item, delta in
+            if item != activeItem, rows.isEmpty {
+                output = TranslationOutputStream(segments: segments)
+                activeItem = item
+            }
+            guard item == activeItem else { return }
+            for row in try output.append(delta) {
+                rows.append(row)
+                await onSegment(row)
+            }
+        }
+        for row in try output.finish(finalText: content) {
+            rows.append(row)
+            await onSegment(row)
+        }
+        return rows
+    }
+
+    func complete(_ prompt: ModelTextRequest, using cli: LocalCLI,
+                  onDelta: (String, String) async throws -> Void = { _, _ in }) async throws -> String {
         var tokens: UInt64?
         var sentTurn = false
         var finalText: String?
-        var activeItem: String?
+        var streamedText = ""
+        var streamedItem: String?
 
         do {
             let status = try await cli.connect(Self.arguments) { directory, writer, lines in
@@ -39,7 +60,7 @@ struct CodexTranslation {
                 try rpc.send("thread/start", id: 4, params: [
                     "cwd": directory.path, "ephemeral": true, "model": model.rawValue, "modelProvider": "openai",
                     "sandbox": "read-only", "approvalPolicy": "never",
-                    "baseInstructions": TranslationOutput.instructions + "\n只做翻译。不要调用工具。",
+                    "baseInstructions": prompt.instructions + "\n不要调用工具。",
                     "config": ["mcp_servers": disabledServers]
                 ])
                 guard let thread = try await rpc.response(4)["thread"] as? [String: Any],
@@ -47,8 +68,8 @@ struct CodexTranslation {
                 guard thread["ephemeral"] as? Bool == true else { throw Failure.persistentSession }
 
                 try rpc.send("turn/start", id: 5, params: [
-                    "threadId": threadID, "effort": effort.rawValue, "outputSchema": TranslationOutput.schema,
-                    "input": [["type": "text", "text": input, "text_elements": []]]
+                    "threadId": threadID, "effort": effort.rawValue, "outputSchema": prompt.schema,
+                    "input": [["type": "text", "text": prompt.inputText, "text_elements": []]]
                 ])
                 sentTurn = true
 
@@ -60,18 +81,17 @@ struct CodexTranslation {
                     switch method {
                     case "item/agentMessage/delta":
                         guard let delta = params["delta"] as? String, let item = params["itemId"] as? String else { continue }
-                        if item != activeItem, rows.isEmpty {
-                            output = TranslationOutputStream(segments: segments)
-                            activeItem = item
+                        if item != streamedItem {
+                            streamedItem = item
+                            streamedText = ""
+                            finalText = nil
                         }
-                        guard item == activeItem else { continue }
-                        for row in try output.append(delta) {
-                            rows.append(row)
-                            await onSegment(row)
-                        }
+                        streamedText += delta
+                        try await onDelta(item, delta)
                     case "item/completed":
-                        if let item = params["item"] as? [String: Any], item["type"] as? String == "agentMessage",
-                           rows.isEmpty || item["id"] as? String == activeItem { finalText = item["text"] as? String }
+                        if let item = params["item"] as? [String: Any], item["type"] as? String == "agentMessage" {
+                            finalText = item["text"] as? String
+                        }
                     case "thread/tokenUsage/updated":
                         let usage = params["tokenUsage"] as? [String: Any]
                         let last = usage?["last"] as? [String: Any]
@@ -79,10 +99,6 @@ struct CodexTranslation {
                     case "turn/completed":
                         let turn = params["turn"] as? [String: Any]
                         guard turn?["status"] as? String == "completed" else { throw LocalCLIError.remoteFailure(model.title) }
-                        for row in try output.finish(finalText: finalText) {
-                            rows.append(row)
-                            await onSegment(row)
-                        }
                         // Closing this invocation's stdio also shuts down the server that owns the in-memory session.
                         return
                     default:
@@ -97,7 +113,7 @@ struct CodexTranslation {
             throw error
         }
         await report(tokens)
-        return rows
+        return finalText ?? streamedText
     }
 
     private func report(_ tokens: UInt64?) async {

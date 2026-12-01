@@ -39,11 +39,15 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         providerFactory = provider
         firstDisplay = (startedAt, onFirstDisplay)
         document.rows = []
+        document.entry = nil
+        document.word = TranslationText.singleEnglishWord(in: text)
         document.documentID = UUID()
 
         do {
-            let segments = try TranslationText.segments(in: text)
-            document.rows = segments.map { TranslationDocument.Row(segment: $0) }
+            if document.word == nil {
+                let segments = try TranslationText.segments(in: text)
+                document.rows = segments.map { TranslationDocument.Row(segment: $0) }
+            }
             translatePending()
         } catch {
             document.phase = .failed(error.localizedDescription, canRetry: false)
@@ -83,6 +87,8 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         providerFactory = nil
         firstDisplay = nil
         document.rows = []
+        document.word = nil
+        document.entry = nil
     }
 
     private func monitorOutsideClicks() {
@@ -107,8 +113,9 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
     private func translatePending() {
         work?.cancel()
         guard let providerFactory else { return }
+        let word = document.word
         let pending = document.rows.filter { $0.translation == nil }.map(\.segment)
-        guard !pending.isEmpty else {
+        guard document.entry == nil, word != nil || !pending.isEmpty else {
             document.phase = .finished
             return
         }
@@ -123,11 +130,18 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         let documentID = document.documentID
         work = Task { [weak self] in
             do {
-                for batch in TranslationText.batches(pending) {
+                if let word {
+                    let entry = try await provider.lookupWord(word)
                     try Task.checkCancellation()
-                    try await provider.translateProgressively(batch) { [weak self] segment in
-                        guard !Task.isCancelled else { return }
-                        await self?.display(segment, in: documentID)
+                    guard self?.document.documentID == documentID else { return }
+                    self?.document.entry = entry
+                } else {
+                    for batch in TranslationText.batches(pending) {
+                        try Task.checkCancellation()
+                        try await provider.translateProgressively(batch) { [weak self] segment in
+                            guard !Task.isCancelled else { return }
+                            await self?.display(segment, in: documentID)
+                        }
                     }
                 }
                 try Task.checkCancellation()
@@ -189,6 +203,8 @@ private final class TranslationDocument: ObservableObject {
     }
 
     @Published var rows: [Row] = []
+    @Published var word: String?
+    @Published var entry: WordEntry?
     @Published var phase: Phase = .finished
     @Published var documentID = UUID()
 }
@@ -203,20 +219,27 @@ private struct ComparisonView: View {
         let documentID = document.documentID
         VStack(spacing: 0) {
             ScrollView {
-                LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                    Section {
-                        ForEach(document.rows) { row in
-                            HStack(alignment: .top, spacing: 0) {
-                                cell(row.segment.text)
-                                if let translation = row.translation, !translation.isEmpty {
-                                    cell(translation).id(documentID).onAppear { onTranslationShown(documentID) }
-                                } else {
-                                    cell("")
+                if let word = document.word {
+                    WordEntryView(word: word, entry: document.entry) {
+                        onTranslationShown(documentID)
+                    }
+                    .id(documentID)
+                } else {
+                    LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        Section {
+                            ForEach(document.rows) { row in
+                                HStack(alignment: .top, spacing: 0) {
+                                    cell(row.segment.text)
+                                    if let translation = row.translation, !translation.isEmpty {
+                                        cell(translation).id(documentID).onAppear { onTranslationShown(documentID) }
+                                    } else {
+                                        cell("")
+                                    }
                                 }
                             }
+                        } header: {
+                            headers
                         }
-                    } header: {
-                        headers
                     }
                 }
             }
@@ -256,12 +279,13 @@ private struct ComparisonView: View {
     @ViewBuilder private var statusBar: some View {
         switch document.phase {
         case .translating:
-            footer("正在翻译 · \(document.rows.filter { $0.translation != nil }.count)/\(document.rows.count)",
+            footer(document.word != nil ? "正在查词…" : "正在翻译 · \(document.rows.filter { $0.translation != nil }.count)/\(document.rows.count)",
                    spinning: true, actionTitle: "取消", action: onCancel)
         case .failed(let message, let canRetry):
             footer(message, actionTitle: canRetry ? "重试" : nil, action: onRetry)
         case .cancelled:
-            footer("翻译已取消", actionTitle: "继续翻译", action: onRetry)
+            footer(document.word != nil ? "查词已取消" : "翻译已取消",
+                   actionTitle: document.word != nil ? "重新查词" : "继续翻译", action: onRetry)
         case .finished:
             EmptyView()
         }

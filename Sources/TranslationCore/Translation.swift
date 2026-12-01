@@ -9,9 +9,14 @@ public protocol TranslationProvider: Sendable {
     func translate(_ segments: [TranslationSegment]) async throws -> [Int: String]
     func translateProgressively(_ segments: [TranslationSegment],
                                 onSegment: @Sendable (TranslationSegment) async -> Void) async throws
+    func lookupWord(_ word: String) async throws -> WordEntry
 }
 
 public extension TranslationProvider {
+    func lookupWord(_ word: String) async throws -> WordEntry {
+        throw TranslationError.wordLookupUnavailable
+    }
+
     func translateProgressively(_ segments: [TranslationSegment],
                                 onSegment: @Sendable (TranslationSegment) async -> Void) async throws {
         for segment in segments {
@@ -40,6 +45,7 @@ public enum TranslationError: LocalizedError, Equatable {
     case selectionTooLong
     case invalidResponse
     case incompleteResponse
+    case wordLookupUnavailable
     case codingPlanForbidden(model: KimiCodingModel)
     case httpStatus(Int)
 
@@ -48,6 +54,7 @@ public enum TranslationError: LocalizedError, Equatable {
         case .selectionTooLong: return "选中的文字太长。请分次翻译（每次最多 160 KB 文本）。"
         case .invalidResponse: return "模型返回了无法解析的结果。"
         case .incompleteResponse: return "模型返回的译文不完整，可以重试。"
+        case .wordLookupUnavailable: return "当前服务不支持查词。"
         case .codingPlanForbidden(let model):
             return "Kimi Coding Plan 拒绝访问（403）。请检查订阅是否有效并包含 \(model.title)。"
         case .httpStatus(401), .httpStatus(403): return "API 授权失败，请检查密钥来源和所选 API。"
@@ -62,9 +69,19 @@ public enum TranslationText {
     public static let maximumBytes = 160_000
     private static let segmentBytes = 1_500
     private static let batchBytes = 4_800
+    private static let wordEdges = CharacterSet.whitespacesAndNewlines.union(
+        CharacterSet(charactersIn: "\"'“”‘’«»()[]{}.,!?;:…。，！？；：、（）【】")
+    )
 
     public static func hasEnglishLetters(_ text: String) -> Bool {
         text.utf8.contains { (65...90).contains($0) || (97...122).contains($0) }
+    }
+
+    public static func singleEnglishWord(in text: String) -> String? {
+        let word = text.trimmingCharacters(in: wordEdges).precomposedStringWithCanonicalMapping
+        guard word.utf8.count <= 192,
+              word.range(of: #"\A\p{Latin}+(?:['’\-‐‑]\p{Latin}+)*\z"#, options: .regularExpression) != nil else { return nil }
+        return word
     }
 
     public static func segments(in text: String) throws -> [TranslationSegment] {

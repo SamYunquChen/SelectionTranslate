@@ -54,7 +54,17 @@ public struct ChatCompletionsProvider: TranslationProvider {
 
     public func translate(_ segments: [TranslationSegment]) async throws -> [Int: String] {
         guard !segments.isEmpty else { return [:] }
-        let request = try makeRequest(segments)
+        let content = try await complete(TranslationOutput.request(segments))
+        return try TranslationOutput.decode(content, segments: segments)
+    }
+
+    public func lookupWord(_ word: String) async throws -> WordEntry {
+        let content = try await complete(WordLookupOutput.request(word))
+        return try WordLookupOutput.decode(content)
+    }
+
+    private func complete(_ prompt: ModelTextRequest) async throws -> String {
+        let request = try makeRequest(prompt)
         let data: Data
         let response: URLResponse
         do {
@@ -67,13 +77,13 @@ public struct ChatCompletionsProvider: TranslationProvider {
             let tokenCount = (try? JSONDecoder().decode(UsageEnvelope.self, from: data))?.usage?.tokenCount
             await recordUsage(APIUsageSample(apiHost: model.apiHost, modelID: model.id, tokens: tokenCount))
         }
-        return try decodeTranslation(data, response: response, segments: segments)
+        return try decodeContent(data, response: response)
     }
 
     public func translateProgressively(_ segments: [TranslationSegment],
                                        onSegment: @Sendable (TranslationSegment) async -> Void) async throws {
         guard !segments.isEmpty else { return }
-        let request = try makeRequest(segments, streaming: true)
+        let request = try makeRequest(TranslationOutput.request(segments), streaming: true)
         var tokens: UInt64?
         do {
             let (bytes, response) = try await session.bytes(for: request, delegate: Self.redirects)
@@ -82,7 +92,8 @@ public struct ChatCompletionsProvider: TranslationProvider {
                 var data = Data()
                 for try await byte in bytes { data.append(byte) }
                 tokens = (try? JSONDecoder().decode(UsageEnvelope.self, from: data))?.usage?.tokenCount
-                let result = try decodeTranslation(data, response: response, segments: segments)
+                let content = try decodeContent(data, response: response)
+                let result = try TranslationOutput.decode(content, segments: segments)
                 for segment in segments {
                     if let text = result[segment.id] { await onSegment(TranslationSegment(id: segment.id, text: text)) }
                 }
@@ -121,22 +132,21 @@ public struct ChatCompletionsProvider: TranslationProvider {
         guard (200..<300).contains(http.statusCode) else { throw TranslationError.httpStatus(http.statusCode) }
     }
 
-    private func decodeTranslation(_ data: Data, response: URLResponse, segments: [TranslationSegment]) throws -> [Int: String] {
+    private func decodeContent(_ data: Data, response: URLResponse) throws -> String {
         try validate(response)
         guard let answer = try? JSONDecoder().decode(ChatResponse.self, from: data),
               let choice = answer.choices.first else { throw TranslationError.invalidResponse }
         guard choice.finishReason == "stop" else { throw TranslationError.incompleteResponse }
         guard let content = choice.message.content else { throw TranslationError.invalidResponse }
-        return try TranslationOutput.decode(content, segments: segments)
+        return content
     }
 
-    private func makeRequest(_ segments: [TranslationSegment], streaming: Bool = false) throws -> URLRequest {
-        let sourceJSON = String(decoding: try JSONEncoder().encode(segments), as: UTF8.self)
+    private func makeRequest(_ prompt: ModelTextRequest, streaming: Bool = false) throws -> URLRequest {
         var body: [String: Any] = [
             "model": model.id,
             "messages": [
-                ["role": "system", "content": TranslationOutput.instructions],
-                ["role": "user", "content": sourceJSON]
+                ["role": "system", "content": prompt.instructions],
+                ["role": "user", "content": prompt.inputText]
             ],
             "response_format": ["type": "json_object"],
             "stream": streaming
@@ -157,7 +167,9 @@ public struct ChatCompletionsProvider: TranslationProvider {
             if let reasoningEffort { body["reasoning_effort"] = reasoningEffort.rawValue }
             body["max_completion_tokens"] = 10_240
             if case .kimi = model.options {
-                body["response_format"] = Self.kimiResponseFormat
+                body["response_format"] = ["type": "json_schema", "json_schema": [
+                    "name": prompt.schemaName, "strict": true, "schema": prompt.schema
+                ]]
             } else {
                 body.removeValue(forKey: "response_format")
             }
@@ -181,11 +193,6 @@ public struct ChatCompletionsProvider: TranslationProvider {
         return URLSession(configuration: config)
     }()
     private static let redirects = BlockRedirects()
-
-    private static var kimiResponseFormat: [String: Any] {
-        ["type": "json_schema", "json_schema": ["name": "paired_translation", "strict": true,
-                                               "schema": TranslationOutput.schema]]
-    }
 
     private struct ChatResponse: Decodable {
         struct Choice: Decodable {

@@ -22,6 +22,32 @@ import Testing
     }
 }
 
+@Test func dictionaryModeRecognizesWholeEnglishWords() {
+    for (selection, word) in [("  ‘running’.\n", "running"), ("don’t", "don’t"),
+                              ("well-known", "well-known"), ("cafe\u{301}", "café"), ("I", "I")] {
+        #expect(TranslationText.singleEnglishWord(in: selection) == word)
+    }
+    for selection in ["look up", "one\ntwo", "foo.txt", "hello@example.net", "https://example.com", "word2", "汉字", " !!! "] {
+        #expect(TranslationText.singleEnglishWord(in: selection) == nil)
+    }
+}
+
+@Test func dictionaryRequestUsesStructuredEntryAndRecordsUsage() async throws {
+    let usage = UsageSamples()
+    let endpoint = try #require(URL(string: "https://test.example/word-entry"))
+    let provider = ChatCompletionsProvider(model: ChatModel(endpoint: endpoint, id: "sample", options: .kimi),
+                                           apiKey: "test-value", session: stubSession(), recordUsage: { sample in
+                                               await usage.append(sample)
+                                           })
+    let entry = try await provider.lookupWord("running")
+    #expect(entry.baseForm == "run")
+    #expect(entry.britishIPA == "/ˈrʌnɪŋ/")
+    #expect(entry.senses.first?.definition == "跑步")
+    #expect(entry.senses.first?.exampleTranslation == "她每天跑步。")
+    #expect(await usage.samples.map(\.tokens) == [120])
+    #expect(throws: TranslationError.invalidResponse) { try WordLookupOutput.decode(#"{"senses":[]}"#) }
+}
+
 @Test func deepSeekRequestUsesFlashAndMapsReorderedResults() async throws {
     let provider = ChatCompletionsProvider(model: .deepSeekFlash, apiKey: "test-value", session: stubSession())
     let rows = try TranslationText.segments(in: "A short sentence.\nAnother paragraph.")
@@ -195,14 +221,19 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
             let entries = try JSONSerialization.jsonObject(with: JSONEncoder().encode(output))
             let content = try JSONSerialization.data(withJSONObject: ["translations": entries])
             let json = String(decoding: content, as: UTF8.self)
-            let text = url.host == "api.kimi.com" ? "```json\n\(json)\n```" : json
+            let text: String
+            if url.path == "/word-entry" {
+                text = #"{"britishIPA":"/ˈrʌnɪŋ/","baseForm":"run","senses":[{"partOfSpeech":"名词","definition":"跑步","example":"She goes running every day.","exampleTranslation":"她每天跑步。"}]}"#
+            } else {
+                text = url.host == "api.kimi.com" ? "```json\n\(json)\n```" : json
+            }
             let truncated = url.path == "/truncated" || url.path == "/usage-truncated"
             var body: [String: Any] = ["choices": [[
                 "finish_reason": truncated ? "length" : "stop",
                 "message": ["content": text, "reasoning_content": "ignored"]
             ]]]
             switch url.path {
-            case "/usage-total": body["usage"] = ["total_tokens": 120, "prompt_tokens": 40, "completion_tokens": 50]
+            case "/usage-total", "/word-entry": body["usage"] = ["total_tokens": 120, "prompt_tokens": 40, "completion_tokens": 50]
             case "/usage-sum": body["usage"] = ["prompt_tokens": 40, "completion_tokens": 50]
             case "/usage-truncated": body["usage"] = ["total_tokens": 45]
             default: break
@@ -258,6 +289,14 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
         let messages = try #require(fields["messages"] as? [[String: String]])
         #expect(messages.map { $0["role"] } == ["system", "user"])
         let source = try #require(messages.last?["content"])
+        if url.path == "/word-entry" {
+            #expect(try JSONDecoder().decode([String: String].self, from: Data(source.utf8)) == ["word": "running"])
+            let format = try #require(fields["response_format"] as? [String: Any])
+            let schema = try #require(format["json_schema"] as? [String: Any])
+            #expect(schema["name"] as? String == "word_entry")
+            #expect(fields["stream"] as? Bool == false)
+            return
+        }
         let rows = try JSONDecoder().decode([TranslationSegment].self, from: Data(source.utf8))
         #expect(rows.map(\.id) == [0, 1])
         let expectedEffort = rows.last.flatMap { ReasoningEffort(rawValue: $0.text) }

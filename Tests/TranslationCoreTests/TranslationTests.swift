@@ -39,13 +39,21 @@ import Testing
                                            apiKey: "test-value", session: stubSession(), recordUsage: { sample in
                                                await usage.append(sample)
                                            })
-    let entry = try await provider.lookupWord("running")
-    #expect(entry.baseForm == "run")
-    #expect(entry.britishIPA == "/ˈrʌnɪŋ/")
-    #expect(entry.senses.first?.definition == "跑步")
-    #expect(entry.senses.first?.exampleTranslation == "她每天跑步。")
+    let entry = try await provider.lookupWord("Suffix")
+    #expect(entry.britishIPA == "/ˈsʌfɪks/")
+    #expect(entry.senses.map(\.translations) == [["后缀", "词尾"], ["给…加后缀", "在…末尾附加"]])
+    #expect(entry.senses.first?.definition == "构词时附加在词干末尾的成分。")
+    #expect(entry.senses.first?.exampleTranslation == "-less 是一个后缀。")
     #expect(await usage.samples.map(\.tokens) == [120])
-    #expect(throws: TranslationError.invalidResponse) { try WordLookupOutput.decode(#"{"senses":[]}"#) }
+}
+
+@Test func dictionaryRejectsAnEntryWithoutChineseTranslations() {
+    for response in [#"{"senses":[]}"#,
+                     #"{"senses":[{"partOfSpeech":"名词","definition":"在末尾附加的成分。"}]}"#,
+                     #"{"senses":[{"partOfSpeech":"名词","translations":[]}]}"#,
+                     #"{"senses":[{"partOfSpeech":"名词","translations":["ending"]}]}"#] {
+        #expect(throws: TranslationError.invalidResponse) { try WordLookupOutput.decode(response) }
+    }
 }
 
 @Test func deepSeekRequestUsesFlashAndMapsReorderedResults() async throws {
@@ -223,7 +231,13 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
             let json = String(decoding: content, as: UTF8.self)
             let text: String
             if url.path == "/word-entry" {
-                text = #"{"britishIPA":"/ˈrʌnɪŋ/","baseForm":"run","senses":[{"partOfSpeech":"名词","definition":"跑步","example":"She goes running every day.","exampleTranslation":"她每天跑步。"}]}"#
+                text = #"""
+                {"britishIPA":"/ˈsʌfɪks/","senses":[
+                  {"partOfSpeech":"名词","translations":["后缀","词尾"],"definition":"构词时附加在词干末尾的成分。",
+                   "example":"-less is a suffix.","exampleTranslation":"-less 是一个后缀。"},
+                  {"partOfSpeech":"动词","translations":["给…加后缀","在…末尾附加"]}
+                ]}
+                """#
             } else {
                 text = url.host == "api.kimi.com" ? "```json\n\(json)\n```" : json
             }
@@ -290,10 +304,15 @@ private final class CompletionStub: URLProtocol, @unchecked Sendable {
         #expect(messages.map { $0["role"] } == ["system", "user"])
         let source = try #require(messages.last?["content"])
         if url.path == "/word-entry" {
-            #expect(try JSONDecoder().decode([String: String].self, from: Data(source.utf8)) == ["word": "running"])
+            #expect(try JSONDecoder().decode([String: String].self, from: Data(source.utf8)) == ["word": "Suffix"])
             let format = try #require(fields["response_format"] as? [String: Any])
             let schema = try #require(format["json_schema"] as? [String: Any])
             #expect(schema["name"] as? String == "word_entry")
+            let entrySchema = try #require(schema["schema"] as? [String: Any])
+            let properties = try #require(entrySchema["properties"] as? [String: Any])
+            let senses = try #require(properties["senses"] as? [String: Any])
+            let item = try #require(senses["items"] as? [String: Any])
+            #expect((item["required"] as? [String])?.contains("translations") == true)
             #expect(fields["stream"] as? Bool == false)
             return
         }

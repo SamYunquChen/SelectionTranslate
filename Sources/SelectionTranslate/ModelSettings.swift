@@ -54,12 +54,12 @@ struct ModelSettings {
         return defaults.string(forKey: "lastAPIModel") == ModelChoice.kimi.rawValue ? .kimi : .deepSeek
     }
 
-    var screenshotShortcut: Shortcut? {
+    subscript(shortcut kind: ConfigurableShortcut) -> Shortcut? {
         get {
-            guard let data = defaults.data(forKey: "screenshotShortcut") else { return nil }
+            guard let data = defaults.data(forKey: kind.rawValue) else { return nil }
             return try? JSONDecoder().decode(Shortcut.self, from: data)
         }
-        nonmutating set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "screenshotShortcut") }
+        nonmutating set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: kind.rawValue) }
     }
 
     var kimiEndpoint: KimiAPIEndpoint {

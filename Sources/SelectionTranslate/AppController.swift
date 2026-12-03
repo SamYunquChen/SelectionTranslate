@@ -7,6 +7,7 @@ import TranslationCore
 final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let settings = ModelSettings()
     private let window = TranslationWindow()
+    private let inputWindow = TextInputWindow()
     private let offer = SelectionButton()
     private let monitor = SelectionMonitor()
     private let clipboard = ClipboardSelection()
@@ -17,16 +18,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusMenu = NSMenu()
     private var permissionTimer: Timer?
     private var clipboardRequest: Task<Void, Never>?
-    private var screenshotShortcut: GlobalShortcut?
+    private var configuredShortcuts: [ConfigurableShortcut: GlobalShortcut] = [:]
     private var capturingScreenshot = false
-    private var editingScreenshotShortcut = false
+    private var editingShortcut = false
     private var monitoring = false
     private var promptedForAccessibility = false
     private var permissionItem: NSMenuItem!
     private var loginItem: NSMenuItem!
     private var shortcutItem: NSMenuItem!
-    private var screenshotItem: NSMenuItem!
-    private var screenshotShortcutItem: NSMenuItem!
+    private var shortcutItems: [ConfigurableShortcut: (entry: NSMenuItem, settings: NSMenuItem)] = [:]
     private var credentialsItem: NSMenuItem!
     private var currentModelItem: NSMenuItem!
     private var brandItems: [ModelChoice: NSMenuItem] = [:]
@@ -36,7 +36,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureMenu()
-        if let shortcut = settings.screenshotShortcut { _ = registerScreenshotShortcut(shortcut) }
+        for kind in ConfigurableShortcut.allCases {
+            if let shortcut = settings[shortcut: kind] { _ = registerShortcut(shortcut, for: kind) }
+        }
+        inputWindow.onSubmit = { [weak self] text, startedAt in
+            self?.translate(.text(text), startedAt: startedAt, title: "输入翻译")
+        }
         monitor.onOffer = { [weak self] candidate, point in
             self?.offer.show(near: point, accessibilityLabel: "翻译选中文字") { [weak self] startedAt in
                 self?.translate(candidate, startedAt: startedAt)
@@ -55,7 +60,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
         monitor.stop()
-        screenshotShortcut?.unregister()
+        configuredShortcuts.values.forEach { $0.unregister() }
     }
 
     private func configureMenu() {
@@ -104,13 +109,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         credentialsItem.target = self
         let copy = menu.addItem(withTitle: "翻译剪贴板", action: #selector(translateClipboard), keyEquivalent: "")
         copy.target = self
-        screenshotItem = menu.addItem(withTitle: "截图翻译…", action: #selector(captureScreenshot), keyEquivalent: "")
-        screenshotItem.target = self
+        let input = menu.addItem(withTitle: "输入翻译…", action: #selector(showTextInput), keyEquivalent: "")
+        input.target = self
+        let screenshot = menu.addItem(withTitle: "截图翻译…", action: #selector(captureScreenshot), keyEquivalent: "")
+        screenshot.target = self
         let usage = menu.addItem(withTitle: "使用统计…", action: #selector(showUsageStatistics), keyEquivalent: "")
         usage.target = self
         shortcutItem = menu.addItem(withTitle: "翻译选区快捷键  ⌥⇧T", action: nil, keyEquivalent: "")
-        screenshotShortcutItem = menu.addItem(withTitle: "设置截图快捷键…", action: #selector(configureScreenshotShortcut), keyEquivalent: "")
-        screenshotShortcutItem.target = self
+        for (kind, entry) in [(ConfigurableShortcut.input, input), (.screenshot, screenshot)] {
+            let item = menu.addItem(withTitle: kind.settingsTitle + "…", action: #selector(configureShortcut(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = kind
+            shortcutItems[kind] = (entry, item)
+        }
         menu.addItem(.separator())
         permissionItem = menu.addItem(withTitle: "开启辅助功能权限…", action: #selector(openAccessibility), keyEquivalent: "")
         permissionItem.target = self
@@ -157,12 +168,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitor.cancelOffer()
         updateMonitoring()
         shortcutItem.title = monitor.shortcutIsRegistered ? "翻译选区快捷键  ⌥⇧T" : "翻译选区快捷键未启用"
-        if let shortcut = settings.screenshotShortcut {
-            screenshotItem.title = screenshotShortcut == nil ? "截图翻译…" : "截图翻译…  \(shortcut.label)"
-            screenshotShortcutItem.title = screenshotShortcut == nil ? "设置截图快捷键（未启用）…" : "设置截图快捷键…"
-        } else {
-            screenshotItem.title = "截图翻译…"
-            screenshotShortcutItem.title = "设置截图快捷键…"
+        for (kind, items) in shortcutItems {
+            let saved = settings[shortcut: kind]
+            let installed = configuredShortcuts[kind] != nil
+            items.entry.title = kind.menuTitle + "…" + (installed ? saved.map { "  \($0.label)" } ?? "" : "")
+            items.settings.title = kind.settingsTitle + (saved != nil && !installed ? "（未启用）…" : "…")
         }
         loginItem.title = login.status == .requiresApproval ? "在系统设置中允许自动启动…" : "登录时自动启动"
         loginItem.state = login.status == .enabled ? .on : .off
@@ -333,10 +343,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func showTextInput() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.capturingScreenshot, !self.editingShortcut else { return }
+            self.monitor.cancelOffer()
+            self.clipboardRequest?.cancel()
+            self.clipboardRequest = nil
+            self.window.dismiss()
+            self.inputWindow.show()
+        }
+    }
+
     @objc private func captureScreenshot() {
-        guard !capturingScreenshot, !editingScreenshotShortcut else { return }
+        guard !capturingScreenshot, !editingShortcut else { return }
         capturingScreenshot = true
         monitor.isSuspended = true
+        inputWindow.dismiss()
         window.dismiss()
         let pendingClipboard = clipboardRequest
         pendingClipboard?.cancel()
@@ -384,23 +406,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                  provider: apiProvider(for: choice, model: model))
     }
 
-    @objc private func configureScreenshotShortcut() {
-        guard !editingScreenshotShortcut, !capturingScreenshot else { return }
-        editingScreenshotShortcut = true
+    @objc private func configureShortcut(_ sender: NSMenuItem) {
+        guard let kind = sender.representedObject as? ConfigurableShortcut, !editingShortcut, !capturingScreenshot else { return }
+        editingShortcut = true
         monitor.isSuspended = true
         defer {
-            editingScreenshotShortcut = false
+            editingShortcut = false
             monitor.isSuspended = false
         }
 
-        var candidate = settings.screenshotShortcut
+        var candidate = settings[shortcut: kind]
         let alert = NSAlert()
-        alert.messageText = "设置截图快捷键"
+        alert.messageText = kind.settingsTitle
         alert.informativeText = "按下组合键或 F1–F20，再点保存。"
         let label = NSTextField(labelWithString: candidate?.label ?? "未设置")
         label.frame = NSRect(x: 0, y: 0, width: 248, height: 26)
         label.font = .systemFont(ofSize: 15, weight: .semibold)
-        label.setAccessibilityLabel("当前截图快捷键")
+        label.setAccessibilityLabel("快捷键")
         alert.accessoryView = label
         alert.addButton(withTitle: "保存")
         alert.addButton(withTitle: "取消")
@@ -422,45 +444,47 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch result {
         case .alertFirstButtonReturn:
             guard let candidate else { return }
-            if let existing = settings.screenshotShortcut, existing.matches(candidate), screenshotShortcut != nil { return }
-            if registerScreenshotShortcut(candidate) {
-                settings.screenshotShortcut = candidate
+            if let existing = settings[shortcut: kind], existing.matches(candidate), configuredShortcuts[kind] != nil { return }
+            if registerShortcut(candidate, for: kind) {
+                settings[shortcut: kind] = candidate
             } else {
                 showMessage("无法启用这个快捷键。", details: "请选择另一个组合键。")
             }
         case .alertThirdButtonReturn:
-            screenshotShortcut?.unregister()
-            screenshotShortcut = nil
-            settings.screenshotShortcut = nil
+            configuredShortcuts.removeValue(forKey: kind)?.unregister()
+            settings[shortcut: kind] = nil
         default:
             break
         }
     }
 
-    private func registerScreenshotShortcut(_ shortcut: Shortcut) -> Bool {
+    private func registerShortcut(_ shortcut: Shortcut, for kind: ConfigurableShortcut) -> Bool {
         guard !shortcut.matches(.translateSelection),
-              let registration = GlobalShortcut(shortcut: shortcut, action: .screenshot, onPress: { [weak self] in
-                  self?.captureScreenshot()
+              let registration = GlobalShortcut(shortcut: shortcut, action: kind.action, onPress: { [weak self] in
+                  switch kind {
+                  case .input: self?.showTextInput()
+                  case .screenshot: self?.captureScreenshot()
+                  }
               }) else { return false }
-        screenshotShortcut?.unregister()
-        screenshotShortcut = registration
+        configuredShortcuts.updateValue(registration, forKey: kind)?.unregister()
         return true
     }
 
-    private func translate(_ candidate: SelectionMonitor.Candidate, startedAt: DispatchTime) {
+    private func translate(_ candidate: SelectionMonitor.Candidate, startedAt: DispatchTime, title: String = "划词翻译") {
         guard !capturingScreenshot else { return }
         monitor.cancelOffer()
+        inputWindow.dismiss()
         clipboardRequest?.cancel()
         clipboardRequest = nil
         let model = currentMenuModel
         switch candidate {
-        case .text(let text): present(text, model: model, startedAt: startedAt)
+        case .text(let text): present(text, model: model, startedAt: startedAt, title: title)
         case .copy(let source):
             clipboardRequest = Task { [weak self] in
                 guard let self else { return }
                 do {
                     let text = try await self.clipboard.capture(from: source)
-                    if !Task.isCancelled { self.present(text, model: model, startedAt: startedAt) }
+                    if !Task.isCancelled { self.present(text, model: model, startedAt: startedAt, title: title) }
                 } catch {
                     if !Task.isCancelled { self.showMessage(error.localizedDescription) }
                 }
@@ -468,7 +492,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func present(_ text: String, model choice: MenuModelChoice, startedAt: DispatchTime) {
+    private func present(_ text: String, model choice: MenuModelChoice, startedAt: DispatchTime, title: String) {
         let host: String
         let modelID: String
         let provider: () throws -> any TranslationProvider
@@ -485,7 +509,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             return
         }
-        window.present(text, startedAt: startedAt, onFirstDisplay: recordFirstDisplay(host: host, modelID: modelID), provider: provider)
+        window.present(text, startedAt: startedAt, title: title,
+                       onFirstDisplay: recordFirstDisplay(host: host, modelID: modelID), provider: provider)
     }
 
     private var recordUsage: @Sendable (APIUsageSample) async -> Void {

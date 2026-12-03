@@ -34,9 +34,9 @@ final class TranslationWindow: NSObject, NSWindowDelegate {
         panel.contentViewController = host
     }
 
-    func present(_ text: String, startedAt: DispatchTime, onFirstDisplay: @escaping (UInt64) -> Void,
+    func present(_ text: String, startedAt: DispatchTime, title: String, onFirstDisplay: @escaping (UInt64) -> Void,
                  provider: @escaping () throws -> any TranslationProvider) {
-        reset(title: "划词翻译", startedAt: startedAt, onFirstDisplay: onFirstDisplay)
+        reset(title: title, startedAt: startedAt, onFirstDisplay: onFirstDisplay)
         providerFactory = provider
         prepare(text)
         showPanel()

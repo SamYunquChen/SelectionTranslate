@@ -56,10 +56,15 @@ struct ModelSettings {
 
     subscript(shortcut kind: ConfigurableShortcut) -> Shortcut? {
         get {
-            guard let data = defaults.data(forKey: kind.rawValue) else { return nil }
-            return try? JSONDecoder().decode(Shortcut.self, from: data)
+            guard let data = defaults.data(forKey: kind.rawValue) else {
+                return kind == .selection ? .translateSelection : nil
+            }
+            return try? JSONDecoder().decode(Shortcut?.self, from: data)
         }
-        nonmutating set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: kind.rawValue) }
+        nonmutating set {
+            // A saved null disables the shortcut, including the built-in selection default.
+            if let data = try? JSONEncoder().encode(newValue) { defaults.set(data, forKey: kind.rawValue) }
+        }
     }
 
     var kimiEndpoint: KimiAPIEndpoint {

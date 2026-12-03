@@ -2,12 +2,25 @@ import AppKit
 import Carbon
 
 enum ConfigurableShortcut: String, CaseIterable {
+    case selection = "selectionTranslationShortcut"
     case input = "inputTranslationShortcut"
     case screenshot = "screenshotShortcut"
 
-    var menuTitle: String { self == .input ? "输入翻译" : "截图翻译" }
-    var settingsTitle: String { self == .input ? "设置输入翻译快捷键" : "设置截图快捷键" }
-    var action: GlobalShortcut.Action { self == .input ? .input : .screenshot }
+    var title: String {
+        switch self {
+        case .selection: "翻译选区"
+        case .input: "输入翻译"
+        case .screenshot: "截图翻译"
+        }
+    }
+
+    var action: GlobalShortcut.Action {
+        switch self {
+        case .selection: .selection
+        case .input: .input
+        case .screenshot: .screenshot
+        }
+    }
 }
 
 struct Shortcut: Codable, Equatable {
@@ -87,7 +100,8 @@ final class GlobalShortcut {
         }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &handler)
         guard status == noErr else { return nil }
         let id = EventHotKeyID(signature: Self.signature, id: action.rawValue)
-        let flags = action == .selection ? 0 : OptionBits(kEventHotKeyExclusive)
+        let preservesDefault = action == .selection && shortcut.matches(.translateSelection)
+        let flags = preservesDefault ? 0 : OptionBits(kEventHotKeyExclusive)
         guard RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, id, target, flags, &hotKey) == noErr else {
             unregister()
             return nil

@@ -20,7 +20,6 @@ final class SelectionMonitor {
     private var pendingProbe: Task<Void, Never>?
     private var mouseDown: CGPoint?
     private var didDrag = false
-    private var shortcut: GlobalShortcut?
     var isSuspended = false {
         didSet {
             mouseDown = nil
@@ -28,8 +27,6 @@ final class SelectionMonitor {
             cancelOffer()
         }
     }
-
-    var shortcutIsRegistered: Bool { shortcut != nil }
 
     func start() {
         guard monitors.isEmpty else { return }
@@ -48,9 +45,6 @@ final class SelectionMonitor {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.cancelOffer() }
         }
-        shortcut = GlobalShortcut(shortcut: .translateSelection, action: .selection) { [weak self] in
-            self?.translateSelection()
-        }
     }
 
     func stop() {
@@ -58,8 +52,6 @@ final class SelectionMonitor {
         monitors.removeAll()
         if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
         activationObserver = nil
-        shortcut?.unregister()
-        shortcut = nil
         mouseDown = nil
         didDrag = false
         cancelOffer()
@@ -129,7 +121,7 @@ final class SelectionMonitor {
         }
     }
 
-    private func translateSelection() {
+    func translateSelection() {
         guard !isSuspended else { return }
         let startedAt = DispatchTime.now()
         cancelOffer()

@@ -19,14 +19,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var permissionTimer: Timer?
     private var clipboardRequest: Task<Void, Never>?
     private var configuredShortcuts: [ConfigurableShortcut: GlobalShortcut] = [:]
+    private var shortcutWindow: ShortcutSettingsWindow?
     private var capturingScreenshot = false
-    private var editingShortcut = false
     private var monitoring = false
     private var promptedForAccessibility = false
     private var permissionItem: NSMenuItem!
     private var loginItem: NSMenuItem!
-    private var shortcutItem: NSMenuItem!
-    private var shortcutItems: [ConfigurableShortcut: (entry: NSMenuItem, settings: NSMenuItem)] = [:]
+    private var shortcutItems: [ConfigurableShortcut: NSMenuItem] = [:]
     private var credentialsItem: NSMenuItem!
     private var currentModelItem: NSMenuItem!
     private var brandItems: [ModelChoice: NSMenuItem] = [:]
@@ -36,7 +35,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureMenu()
-        for kind in ConfigurableShortcut.allCases {
+        for kind in ConfigurableShortcut.allCases where kind != .selection {
             if let shortcut = settings[shortcut: kind] { _ = registerShortcut(shortcut, for: kind) }
         }
         inputWindow.onSubmit = { [weak self] text, startedAt in
@@ -115,13 +114,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         screenshot.target = self
         let usage = menu.addItem(withTitle: "使用统计…", action: #selector(showUsageStatistics), keyEquivalent: "")
         usage.target = self
-        shortcutItem = menu.addItem(withTitle: "翻译选区快捷键  ⌥⇧T", action: nil, keyEquivalent: "")
-        for (kind, entry) in [(ConfigurableShortcut.input, input), (.screenshot, screenshot)] {
-            let item = menu.addItem(withTitle: kind.settingsTitle + "…", action: #selector(configureShortcut(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = kind
-            shortcutItems[kind] = (entry, item)
-        }
+        shortcutItems = [.input: input, .screenshot: screenshot]
+        let shortcuts = menu.addItem(withTitle: "设置快捷键…", action: #selector(showShortcutSettings), keyEquivalent: "")
+        shortcuts.target = self
         menu.addItem(.separator())
         permissionItem = menu.addItem(withTitle: "开启辅助功能权限…", action: #selector(openAccessibility), keyEquivalent: "")
         permissionItem.target = self
@@ -167,12 +162,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.dismiss()
         monitor.cancelOffer()
         updateMonitoring()
-        shortcutItem.title = monitor.shortcutIsRegistered ? "翻译选区快捷键  ⌥⇧T" : "翻译选区快捷键未启用"
-        for (kind, items) in shortcutItems {
-            let saved = settings[shortcut: kind]
-            let installed = configuredShortcuts[kind] != nil
-            items.entry.title = kind.menuTitle + "…" + (installed ? saved.map { "  \($0.label)" } ?? "" : "")
-            items.settings.title = kind.settingsTitle + (saved != nil && !installed ? "（未启用）…" : "…")
+        for (kind, item) in shortcutItems {
+            let active = configuredShortcuts[kind] == nil ? nil : settings[shortcut: kind]
+            item.title = kind.title + "…" + (active.map { "  \($0.label)" } ?? "")
         }
         loginItem.title = login.status == .requiresApproval ? "在系统设置中允许自动启动…" : "登录时自动启动"
         loginItem.state = login.status == .enabled ? .on : .off
@@ -292,11 +284,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitoring = allowed
         if allowed {
             monitor.start()
+            if let shortcut = settings[shortcut: .selection] { _ = registerShortcut(shortcut, for: .selection) }
             promptedForAccessibility = false
         } else {
+            configuredShortcuts.removeValue(forKey: .selection)?.unregister()
             monitor.stop()
             DispatchQueue.main.async { [weak self] in self?.promptForAccessibilityIfNeeded() }
         }
+        shortcutWindow?.update(bindings: shortcutBindings)
     }
 
     private func promptForAccessibilityIfNeeded() {
@@ -345,7 +340,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showTextInput() {
         DispatchQueue.main.async { [weak self] in
-            guard let self, !self.capturingScreenshot, !self.editingShortcut else { return }
+            guard let self, !self.capturingScreenshot else { return }
             self.monitor.cancelOffer()
             self.clipboardRequest?.cancel()
             self.clipboardRequest = nil
@@ -355,10 +350,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func captureScreenshot() {
-        guard !capturingScreenshot, !editingShortcut else { return }
+        guard !capturingScreenshot else { return }
         capturingScreenshot = true
         monitor.isSuspended = true
         inputWindow.dismiss()
+        shortcutWindow?.dismiss()
         window.dismiss()
         let pendingClipboard = clipboardRequest
         pendingClipboard?.cancel()
@@ -406,66 +402,53 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                  provider: apiProvider(for: choice, model: model))
     }
 
-    @objc private func configureShortcut(_ sender: NSMenuItem) {
-        guard let kind = sender.representedObject as? ConfigurableShortcut, !editingShortcut, !capturingScreenshot else { return }
-        editingShortcut = true
-        monitor.isSuspended = true
-        defer {
-            editingShortcut = false
-            monitor.isSuspended = false
-        }
+    private var shortcutBindings: [ConfigurableShortcut: ShortcutSettingsWindow.Binding] {
+        Dictionary(uniqueKeysWithValues: ConfigurableShortcut.allCases.map { kind in
+            (kind, ShortcutSettingsWindow.Binding(shortcut: settings[shortcut: kind], isRegistered: configuredShortcuts[kind] != nil))
+        })
+    }
 
-        var candidate = settings[shortcut: kind]
-        let alert = NSAlert()
-        alert.messageText = kind.settingsTitle
-        alert.informativeText = "按下组合键或 F1–F20，再点保存。"
-        let label = NSTextField(labelWithString: candidate?.label ?? "未设置")
-        label.frame = NSRect(x: 0, y: 0, width: 248, height: 26)
-        label.font = .systemFont(ofSize: 15, weight: .semibold)
-        label.setAccessibilityLabel("快捷键")
-        alert.accessoryView = label
-        alert.addButton(withTitle: "保存")
-        alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "清除快捷键")
-        alert.layout()
-        let dialog = alert.window
-        let recorder = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let captured = MainActor.assumeIsolated {
-                guard event.window === dialog, let shortcut = Shortcut(event: event) else { return false }
-                candidate = shortcut
-                label.stringValue = shortcut.label
-                return true
+    @objc private func showShortcutSettings() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.capturingScreenshot else { return }
+            let panel = self.shortcutWindow ?? ShortcutSettingsWindow { [weak self] kind, shortcut in
+                self?.changeShortcut(shortcut, for: kind)
             }
-            return captured ? nil : event
-        }
-        activate()
-        let result = alert.runModal()
-        if let recorder { NSEvent.removeMonitor(recorder) }
-        switch result {
-        case .alertFirstButtonReturn:
-            guard let candidate else { return }
-            if let existing = settings[shortcut: kind], existing.matches(candidate), configuredShortcuts[kind] != nil { return }
-            if registerShortcut(candidate, for: kind) {
-                settings[shortcut: kind] = candidate
-            } else {
-                showMessage("无法启用这个快捷键。", details: "请选择另一个组合键。")
-            }
-        case .alertThirdButtonReturn:
-            configuredShortcuts.removeValue(forKey: kind)?.unregister()
-            settings[shortcut: kind] = nil
-        default:
-            break
+            self.shortcutWindow = panel
+            panel.show(bindings: self.shortcutBindings)
         }
     }
 
+    private func changeShortcut(_ shortcut: Shortcut?, for kind: ConfigurableShortcut) -> String? {
+        if let shortcut {
+            if let other = ConfigurableShortcut.allCases.first(where: { other in
+                other != kind && settings[shortcut: other].map(shortcut.matches) == true
+            }) {
+                return "此快捷键已用于「\(other.title)」。请选择其他快捷键。"
+            }
+            let alreadyActive = configuredShortcuts[kind] != nil && settings[shortcut: kind].map(shortcut.matches) == true
+            guard alreadyActive || registerShortcut(shortcut, for: kind) else {
+                return "无法注册此快捷键。请选择其他快捷键。"
+            }
+        }
+        if shortcut == nil || (kind == .selection && !monitoring) {
+            configuredShortcuts.removeValue(forKey: kind)?.unregister()
+        }
+        settings[shortcut: kind] = shortcut
+        shortcutWindow?.update(bindings: shortcutBindings)
+        return nil
+    }
+
     private func registerShortcut(_ shortcut: Shortcut, for kind: ConfigurableShortcut) -> Bool {
-        guard !shortcut.matches(.translateSelection),
-              let registration = GlobalShortcut(shortcut: shortcut, action: kind.action, onPress: { [weak self] in
-                  switch kind {
-                  case .input: self?.showTextInput()
-                  case .screenshot: self?.captureScreenshot()
-                  }
-              }) else { return false }
+        let registration = GlobalShortcut(shortcut: shortcut, action: kind.action) { [weak self] in
+            guard let self, self.shortcutWindow?.handleRegisteredShortcut(shortcut) != true else { return }
+            switch kind {
+            case .selection: self.monitor.translateSelection()
+            case .input: self.showTextInput()
+            case .screenshot: self.captureScreenshot()
+            }
+        }
+        guard let registration else { return false }
         configuredShortcuts.updateValue(registration, forKey: kind)?.unregister()
         return true
     }

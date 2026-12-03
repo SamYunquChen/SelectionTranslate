@@ -3,13 +3,14 @@ import AppKit
 @MainActor
 final class SelectionButton {
     private let panel: NSPanel
+    private let button: OfferButton
     private var timeout: Task<Void, Never>?
-    private var candidate: SelectionMonitor.Candidate?
-    var onTranslate: ((SelectionMonitor.Candidate, DispatchTime) -> Void)?
+    private var onTranslate: ((DispatchTime) -> Void)?
 
     init() {
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 88, height: 36),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        button = OfferButton(title: "", target: nil, action: nil)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -27,10 +28,9 @@ final class SelectionButton {
         content.layer?.borderColor = NSColor.separatorColor.cgColor
         panel.contentView = content
 
-        let button = OfferButton(title: "", target: self, action: #selector(translate(_:)))
+        button.target = self
+        button.action = #selector(translate(_:))
         button.isBordered = false
-        button.setAccessibilityLabel("翻译选中文字")
-        button.toolTip = "翻译选中文字"
         button.frame = content.bounds
         button.autoresizingMask = [.width, .height]
         content.addSubview(button)
@@ -66,14 +66,16 @@ final class SelectionButton {
         ])
     }
 
-    func show(_ candidate: SelectionMonitor.Candidate, near point: CGPoint) {
+    func show(near point: CGPoint, accessibilityLabel: String, onTranslate: @escaping (DispatchTime) -> Void) {
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main else { return }
         let visible = screen.visibleFrame.insetBy(dx: 6, dy: 6)
         let size = panel.frame.size
         let x = min(max(visible.minX, point.x + 10), visible.maxX - size.width)
         let below = point.y - size.height - 9
         let y = below >= visible.minY ? below : min(point.y + 12, visible.maxY - size.height)
-        self.candidate = candidate
+        self.onTranslate = onTranslate
+        button.setAccessibilityLabel(accessibilityLabel)
+        button.toolTip = accessibilityLabel
         panel.setFrameOrigin(CGPoint(x: x, y: y))
         panel.orderFrontRegardless()
         timeout?.cancel()
@@ -90,15 +92,15 @@ final class SelectionButton {
     func hide() {
         timeout?.cancel()
         timeout = nil
-        candidate = nil
+        onTranslate = nil
         if panel.isVisible { panel.orderOut(nil) }
     }
 
     @objc private func translate(_ button: OfferButton) {
         let startedAt = button.pressedAt ?? .now()
-        guard let candidate else { return }
+        guard let onTranslate else { return }
         hide()
-        onTranslate?(candidate, startedAt)
+        onTranslate(startedAt)
     }
 }
 

@@ -37,11 +37,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureMenu()
         if let shortcut = settings.screenshotShortcut { _ = registerScreenshotShortcut(shortcut) }
-        monitor.onOffer = { [weak self] candidate, point in self?.offer.show(candidate, near: point) }
+        monitor.onOffer = { [weak self] candidate, point in
+            self?.offer.show(near: point, accessibilityLabel: "翻译选中文字") { [weak self] startedAt in
+                self?.translate(candidate, startedAt: startedAt)
+            }
+        }
         monitor.onDismiss = { [weak self] in self?.offer.hide() }
         monitor.onTranslate = { [weak self] candidate, startedAt in self?.translate(candidate, startedAt: startedAt) }
         monitor.onShortcutUnavailable = { [weak self] in self?.showMessage("没有可翻译的英文选区。") }
-        offer.onTranslate = { [weak self] candidate, startedAt in self?.translate(candidate, startedAt: startedAt) }
         updateMonitoring()
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateMonitoring() }
@@ -101,7 +104,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         credentialsItem.target = self
         let copy = menu.addItem(withTitle: "翻译剪贴板", action: #selector(translateClipboard), keyEquivalent: "")
         copy.target = self
-        screenshotItem = menu.addItem(withTitle: "截图翻译…", action: #selector(translateScreenshot), keyEquivalent: "")
+        screenshotItem = menu.addItem(withTitle: "截图翻译…", action: #selector(captureScreenshot), keyEquivalent: "")
         screenshotItem.target = self
         let usage = menu.addItem(withTitle: "使用统计…", action: #selector(showUsageStatistics), keyEquivalent: "")
         usage.target = self
@@ -126,7 +129,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func statusItemClicked(_ button: NSStatusBarButton) {
         if NSApp.currentEvent?.type == .rightMouseUp {
-            translateScreenshot()
+            captureScreenshot()
             return
         }
         button.highlight(true)
@@ -330,7 +333,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func translateScreenshot() {
+    @objc private func captureScreenshot() {
         guard !capturingScreenshot, !editingScreenshotShortcut else { return }
         capturingScreenshot = true
         monitor.isSuspended = true
@@ -338,34 +341,47 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let pendingClipboard = clipboardRequest
         pendingClipboard?.cancel()
         clipboardRequest = nil
-        let choice = menuModel(for: settings.screenshotModel)
-        Task {
-            defer {
-                capturingScreenshot = false
-                monitor.isSuspended = false
-            }
-            await pendingClipboard?.value
-            // Give the menu and translation panel time to leave the screen before selecting a region.
-            try? await Task.sleep(for: .milliseconds(180))
-            do {
-                guard let png = try await ScreenCapture.selectRegion(), let model = choice.chatModel else { return }
-                window.presentScreenshot(png, startedAt: .now(), onFirstDisplay: recordFirstDisplay(host: model.apiHost, modelID: model.id),
-                                         provider: apiProvider(for: choice, model: model))
-            } catch ScreenCapture.Failure.permissionRequired {
-                let alert = NSAlert()
-                alert.messageText = "开启屏幕录制权限"
-                alert.informativeText = "请在「系统设置 → 隐私与安全性 → 屏幕录制」中允许划词翻译，再重试截图。根据 macOS 版本，该设置也可能叫「屏幕与系统音频录制」。"
-                alert.addButton(withTitle: "打开系统设置")
-                alert.addButton(withTitle: "稍后")
-                activate()
-                if alert.runModal() == .alertFirstButtonReturn,
-                   let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                    NSWorkspace.shared.open(url)
-                }
-            } catch {
-                showMessage(error.localizedDescription)
+        Task { [self] in
+            guard let png = await selectScreenshot(after: pendingClipboard) else { return }
+            offer.show(near: NSEvent.mouseLocation, accessibilityLabel: "翻译截图") { [weak self] startedAt in
+                self?.translateScreenshot(png, startedAt: startedAt)
             }
         }
+    }
+
+    private func selectScreenshot(after pendingClipboard: Task<Void, Never>?) async -> Data? {
+        defer {
+            capturingScreenshot = false
+            monitor.isSuspended = false
+        }
+        await pendingClipboard?.value
+        // Give the menu and translation panel time to leave the screen before selecting a region.
+        try? await Task.sleep(for: .milliseconds(180))
+        do {
+            return try await ScreenCapture.selectRegion()
+        } catch ScreenCapture.Failure.permissionRequired {
+            let alert = NSAlert()
+            alert.messageText = "开启屏幕录制权限"
+            alert.informativeText = "请在「系统设置 → 隐私与安全性 → 屏幕录制」中允许划词翻译，再重试截图。根据 macOS 版本，该设置也可能叫「屏幕与系统音频录制」。"
+            alert.addButton(withTitle: "打开系统设置")
+            alert.addButton(withTitle: "稍后")
+            activate()
+            if alert.runModal() == .alertFirstButtonReturn,
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                NSWorkspace.shared.open(url)
+            }
+        } catch {
+            showMessage(error.localizedDescription)
+        }
+        return nil
+    }
+
+    private func translateScreenshot(_ png: Data, startedAt: DispatchTime) {
+        let choice = menuModel(for: settings.screenshotModel)
+        guard let model = choice.chatModel else { return }
+        window.presentScreenshot(png, startedAt: startedAt,
+                                 onFirstDisplay: recordFirstDisplay(host: model.apiHost, modelID: model.id),
+                                 provider: apiProvider(for: choice, model: model))
     }
 
     @objc private func configureScreenshotShortcut() {
@@ -424,7 +440,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func registerScreenshotShortcut(_ shortcut: Shortcut) -> Bool {
         guard !shortcut.matches(.translateSelection),
               let registration = GlobalShortcut(shortcut: shortcut, action: .screenshot, onPress: { [weak self] in
-                  self?.translateScreenshot()
+                  self?.captureScreenshot()
               }) else { return false }
         screenshotShortcut?.unregister()
         screenshotShortcut = registration
